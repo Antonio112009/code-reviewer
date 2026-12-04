@@ -73,7 +73,7 @@
     "prepack": "npm run build"
   },
   "dependencies": {
-    "@agentclientprotocol/sdk": "2.0.2",
+    "@agentclientprotocol/sdk": "2.12.1",
     "@ai-sdk/amazon-bedrock": "5.0.125",
     "@ai-sdk/anthropic": "4.0.89",
     "@ai-sdk/openai": "4.0.103",
