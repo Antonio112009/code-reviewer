@@ -409,7 +409,9 @@ the pass's focus. The copies go through scheduling, recovery, the cache and dedu
     of an adapter version) is the start repeated online. The adapter therefore changes version when the
     preset's range changes or the cache is cleared, not on every patch release.
   - Each task gets a **fresh session** with our MCP server attached:
-    `code-reviewer mcp-serve --root <snapshot> --kind findings --submit-file <tmp>`.
+    `code-reviewer mcp-serve --root <snapshot> --kind findings --submit-file <tmp>`. Its tools carry MCP
+    annotations (read tools read-only, submit tools non-destructive, none open-world) and no `title`: the
+    permission policy matches on tool names.
   - Model, effort and read-only mode are applied with `session/set_config_option`. The option list
     returned by each call replaces the current one.
   - Every request has a timeout. A stall watchdog cancels a turn with no activity for

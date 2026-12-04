@@ -3,8 +3,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { toolsFor } from '../src/tools/definitions';
-import { createMcpServer } from '../src/tools/mcp-server';
+import { SUBMIT_TOOLS, toolsFor } from '../src/tools/definitions';
+import { createMcpServer, toolAnnotations } from '../src/tools/mcp-server';
 import { SubmissionCollector } from '../src/tools/submission';
 
 let dir: string;
@@ -46,6 +46,20 @@ describe('MCP server', () => {
         'submit_findings',
       ].sort(),
     );
+  });
+
+  it('marks the read tools read-only and the submit tool non-destructive, without display titles', async () => {
+    const { tools } = await client.listTools();
+    for (const tool of tools) {
+      expect(tool.annotations, tool.name).toEqual(
+        tool.name === 'submit_findings'
+          ? { readOnlyHint: false, destructiveHint: false, openWorldHint: false }
+          : { readOnlyHint: true, openWorldHint: false },
+      );
+      // A title could replace the tool name the permission policy matches on.
+      expect(tool.title, tool.name).toBeUndefined();
+    }
+    expect(toolAnnotations(SUBMIT_TOOLS.verdicts)).toEqual(toolAnnotations(SUBMIT_TOOLS.findings));
   });
 
   it('reads files with line numbers and refuses paths outside the root', async () => {

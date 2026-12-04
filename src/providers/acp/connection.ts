@@ -12,7 +12,7 @@ import type { Submission } from '../../tools/submission';
 import type { Money, Usage } from '../../types';
 import { trustedPath } from '../../util/executables';
 import type { Logger } from '../../util/logger';
-import { cliEntryPath, resolveInside } from '../../util/paths';
+import { cliEntryPath, packageVersion, resolveInside } from '../../util/paths';
 import { type ManagedProcess, spawnManaged, terminate } from '../../util/processes';
 import { ActivityDeadline } from '../deadline';
 import {
@@ -258,7 +258,7 @@ export class AcpConnection {
         this.conn.agent.request(acp.methods.agent.initialize, {
           protocolVersion: acp.PROTOCOL_VERSION,
           clientCapabilities: { fs: { readTextFile: true, writeTextFile: false }, terminal: false },
-          clientInfo: { name: 'code-reviewer', version: '0' },
+          clientInfo: { name: 'code-reviewer', version: packageVersion() },
         }),
         this.timeouts.initMs ?? this.timeouts.setupMs,
         'initialize',
