@@ -397,14 +397,14 @@ Confirm only with concrete evidence of a reachable defect${mode === 'diff' ? ' i
 }
 
 /** A finding as the critic sees it (without its id): also the critique cache key material. */
-export function critiqueFindingIdentity(f: Finding) {
+export function critiqueFindingIdentity(f: Finding, independent = false) {
   return {
     title: f.title,
     file: f.file,
     lines: `${f.startLine}-${f.endLine}`,
     severity: f.severity,
     category: f.category,
-    confidence: f.confidence,
+    ...(!independent ? { confidence: f.confidence } : {}),
     description: f.description,
     ...(f.failurePath ? { failurePath: f.failurePath } : {}),
     ...(f.origin === 'static'
@@ -432,8 +432,12 @@ export function critiqueFindingIdentity(f: Finding) {
   };
 }
 
-export function critiquePrompt(findings: Finding[], excerpts: Map<string, string>): string {
-  const items = findings.map((f) => ({ id: f.id, ...critiqueFindingIdentity(f) }));
+export function critiquePrompt(
+  findings: Finding[],
+  excerpts: Map<string, string>,
+  independent?: ReadonlySet<string>,
+): string {
+  const items = findings.map((f) => ({ id: f.id, ...critiqueFindingIdentity(f, independent?.has(f.id)) }));
   const code = findings
     .map((f) => excerpts.get(f.id))
     .filter(Boolean)
@@ -491,6 +495,7 @@ Output: call the \`submit_findings\` tool with every finding (an empty list if y
 export function sweepPrompt(opts: {
   target: RunTarget;
   chunks: readonly Chunk[];
+  checks?: readonly string[];
   /** This part and how many there are, when the change is read in several. */
   part?: { index: number; total: number };
   /** What the change is meant to do (`renderIntent`). */
@@ -512,6 +517,9 @@ In "__new code__" blocks, lines marked "+" were added or modified by the change;
     '## Code',
     opts.chunks.map((c) => chunkTextFor(c, 'review')).join('\n'),
     '',
+    ...(opts.checks?.length
+      ? ['## Checks to verify against the change (not findings)', ...opts.checks, '']
+      : []),
     'Review the whole change above and submit its defects.',
   ].join('\n');
 }

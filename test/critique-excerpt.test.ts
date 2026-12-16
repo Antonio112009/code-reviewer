@@ -750,3 +750,82 @@ it.each(['critique', 'second-opinion'])(
     }
   },
 );
+
+describe('inherited return contracts in tiered verification', () => {
+  it.each(['Long totalCount();', 'default Long totalCount() { return 0L; }'])(
+    'checks the parent guarantee for %s and invalidates the verdict when it changes',
+    async (declaration) => {
+      const fixture = makeRepo();
+      try {
+        const parent = (rule: string) =>
+          ['interface Counter {', '/**', ` * @return ${rule}`, ' */', declaration, '}'].join('\n');
+        const implementation = (value: string) =>
+          [
+            'class Store implements Counter {',
+            '  @Override',
+            '  public Long totalCount() {',
+            `    return ${value};`,
+            '  }',
+            '}',
+          ].join('\n');
+        fixture.write({
+          'Counter.java': parent('Never returns {@code null}.'),
+          'Store.java': implementation('0L'),
+        });
+        fixture.commit('contract');
+        fixture.write({ 'Store.java': implementation('null') });
+        fixture.commit('modified');
+        const provider = new Recording();
+        const seen: string[] = [];
+        const options = {
+          provider,
+          root: fixture.root,
+          git: true,
+          mode: 'diff' as const,
+          reasoning: 'low' as const,
+          readTools: true,
+          maxSteps: 3,
+          timeoutMs: 10000,
+          concurrency: 1,
+          batchTokenBudget: 8000,
+          contractCheck: () => ({ text: 'contract question', independent: true }),
+          cache: {
+            async get(_f: Finding, excerpt: string) {
+              seen.push(excerpt);
+              return undefined;
+            },
+            async set() {},
+          },
+        };
+        const item = {
+          id: 'f-count',
+          file: 'Store.java',
+          startLine: 4,
+          endLine: 4,
+          title: 'Missing count',
+          description: 'Counter can return null',
+          severity: 'minor',
+          category: 'bug',
+          confidence: 0.4,
+          source: { chunkIds: ['c1'], provider: 'mock' },
+          skills: [],
+        } as Finding;
+        await critiqueFindings([item], { ...options, contractCheck: undefined });
+        await critiqueFindings([item], { ...options, readTools: false });
+        await critiqueFindings([item], options);
+        expect(seen[0]).not.toContain('Never returns');
+        expect(seen[1]).not.toContain('Never returns');
+        expect(seen[2]).toContain('Never returns {@code null}');
+        expect(provider.tasks[2]?.prompt).toContain('Counter.java');
+        expect(provider.tasks[0]?.prompt).toContain('"confidence": 0.4');
+        expect(provider.tasks[2]?.prompt).not.toContain('"confidence": 0.4');
+        fixture.write({ 'Counter.java': parent('May be null.') });
+        await critiqueFindings([item], options);
+        expect(seen[3]).not.toContain('Never returns');
+        expect(seen[3]).not.toEqual(seen[2]);
+      } finally {
+        fixture.cleanup();
+      }
+    },
+  );
+});

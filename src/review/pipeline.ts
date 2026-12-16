@@ -86,6 +86,7 @@ import { packageVersion } from '../util/paths';
 import { riskReasons } from './adaptive';
 import { deepenAdvice } from './advice';
 import { attributeFindings } from './attribution';
+import { contractChecks } from './contracts';
 import { coverageMap, type PartResult } from './coverage';
 import { type CritiqueCache, critiqueFindings, critiqueNotes } from './critique';
 import { dedupeFindings, titleSimilarity } from './dedupe';
@@ -1136,6 +1137,9 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
       };
     }
 
+    const checks =
+      tiered && mode === 'diff' ? contractChecks(units, config.review.tools ? chunks : []) : undefined;
+
     // The sweep's calls, built once: with `review.batch` they start now, next to the chunk reviews, so the
     // batch's latency hides behind them; otherwise in phase 6b.
     const sweepRole: Role = routes.sweep ? 'sweep' : 'review';
@@ -1158,6 +1162,7 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
               prompt: sweepPrompt({
                 target,
                 chunks: part,
+                checks: checks?.sweep(part),
                 part: { index, total: all.length },
                 ...(intentText ? { intent: intentText } : {}),
               }),
@@ -1965,6 +1970,7 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
         emit({ type: 'critique-start', findings: final.length, batches: Math.ceil(final.length / 8) });
         const outcome = await critiqueFindings(final, {
           provider: new RoutedProvider(firstRole, router, registry),
+          contractCheck: checks?.finding,
           model: critique.model,
           reasoning: critique.reasoning,
           mode,

@@ -220,6 +220,20 @@ actual role for that pass. All verdict tasks can use the verification budget res
 of the model used. The funnel counts selected escalations and tracks cached and missing answers separately.
 A missing first verdict counts as unverified. A missing second verdict preserves the first decision.
 
+For tiered diffs, `review/contracts.ts` indexes possible callers in the other reviewed files.
+The sweep gets up to two questions per part about changed contracts, paired conditions or
+multiple early returns. The initial verifier gets at most one nearby question per defect.
+Counter updates receive a targeted check only when verifying a reported race. A location from the existing impact map
+can direct a tool-enabled verifier to an unchanged caller. When asked for an independent assessment,
+the initial verifier sees the evidence without the reviewer's confidence. Info findings and counter
+checks retain that score. The original score remains in the run and the cache key.
+
+For Java overrides involving null, a tiered verifier with read tools can also see a nearby
+`@return` guarantee or nullability annotation from a possible parent declaration. The name
+and parent match are heuristic. The model must verify dispatch, reachability and the guarantee.
+The sweep prompt and the verification excerpt each participate in their respective cache keys,
+so a different caller snippet or inherited guarantee invalidates the affected answer.
+
 With `review.recheckRejections` enabled, `review/critique.ts` selects at most two rejections from the
 first critic before running the usual second opinions. It checks them afterwards, using a distinct
 instruction string and cache key. The verifier sees the original reviewer title, confidence and severity

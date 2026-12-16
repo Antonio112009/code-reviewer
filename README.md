@@ -316,6 +316,12 @@ confidence range. Protected static findings keep their existing handling. The pr
 limited rejection checks below. Use `--no-recheck-rejections` to skip them. Model calls use the Anthropic
 API and savings depend on how many findings need both models.
 
+In diff reviews, Haiku checks how changed return values reach callers in other files and tries
+boundary cases for combined conditions and early returns. The first verifier can also check reported races in
+counter updates and look for a Java override that contradicts a documented non-null return.
+These checks use existing prompts. The usual confidence, severity and escalation rules still apply,
+so the number of Sonnet calls can change.
+
 For custom roles set `review.tieredCritique: true` with self-critique and second opinions enabled.
 The first check uses the review role and its reasoning level. Escalations use the critique role.
 The JSON report records the number of findings selected for escalation in `funnel.escalated`,

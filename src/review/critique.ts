@@ -1,12 +1,14 @@
 import { readFileSync } from 'node:fs';
 import pLimit from 'p-limit';
-import { callsIn } from '../chunking/expand';
+import { redactSecrets } from '../analyzers/hits';
+import { callsIn, enclosingDeclaration } from '../chunking/expand';
 import { estimateTokens } from '../chunking/tokens';
 import type { ReviewDepth } from '../config/schema';
 import type { AgentResult, AgentTask, Provider } from '../providers/types';
 import { findDefinitions } from '../tools/definitions';
 import type { DependencyRoot } from '../tools/dependencies';
 import type { FailureKind, Finding, Hunk, ReasoningLevel, ReportedVerdict, RunTarget } from '../types';
+import { readRegularTextSync } from '../util/files';
 import { resolveInside } from '../util/paths';
 import { failureKindOf, type Spend, spendOf, spendOfResult } from './execute';
 import { resolveVerdicts } from './findings';
@@ -60,6 +62,8 @@ export interface CritiqueOptions {
   concurrency: number;
   batchTokenBudget: number;
   signal?: AbortSignal;
+  /** Extra evidence for the initial verifier only. Included in the excerpt cache key. */
+  contractCheck?: (finding: Finding) => { text: string; independent: boolean } | undefined;
   onBatchDone?: (info: { batch: number; total: number }) => void;
   /** Verdicts of earlier runs: findings with one are not sent to the critic again. */
   cache?: CritiqueCache;
@@ -85,13 +89,13 @@ export interface CritiqueOptions {
 interface Pass {
   label: string;
   instructions: string;
-  prompt: (findings: Finding[], excerpts: Map<string, string>) => string;
+  prompt: typeof critiquePrompt;
   maxPerBatch: number;
   cache?: CritiqueCache;
   /** Include a bounded before/after comparison in both prompt and cache identity. */
   changes?: ReadonlyMap<string, { hunks: readonly Hunk[] }>;
-  /** Reports batch progress (the first pass). */
-  progress: boolean;
+  /** Only the initial pass reports progress and sees targeted contract checks. */
+  initial: boolean;
 }
 
 /** Verdict store keyed by a finding and its code excerpt (see the result cache in `src/cache/`). */
@@ -140,7 +144,7 @@ export async function critiqueFindings(findings: Finding[], opts: CritiqueOption
     prompt: critiquePrompt,
     maxPerBatch: MAX_FINDINGS_PER_BATCH,
     cache: opts.cache,
-    progress: true,
+    initial: true,
   });
   const range = opts.secondOpinion;
   if (!range || opts.signal?.aborted) return first;
@@ -183,7 +187,7 @@ export async function critiqueFindings(findings: Finding[], opts: CritiqueOption
       prompt: secondOpinionPrompt,
       maxPerBatch: MAX_FINDINGS_PER_SECOND_OPINION,
       cache: range.cache,
-      progress: false,
+      initial: false,
     });
     const again = new Map([...second.kept, ...second.rejected].map((f) => [f.id, f]));
     first.kept = first.kept.flatMap((f) => {
@@ -256,7 +260,7 @@ export async function verifyRejections(
     maxPerBatch: MAX_FINDINGS_PER_SECOND_OPINION,
     changes: opts.secondOpinion?.recheckRejected?.changes,
     cache: opts.secondOpinion?.recheckRejected?.cache,
-    progress: false,
+    initial: false,
   });
   const kept = outcome.kept.filter(
     (f) => f.critique?.verdict === 'confirmed' && f.severity !== 'info' && f.confidence >= 0.5,
@@ -279,13 +283,14 @@ export async function critiqueNotes(notes: Finding[], opts: CritiqueOptions): Pr
     prompt: critiquePrompt,
     maxPerBatch: MAX_FINDINGS_PER_BATCH,
     cache: opts.cache,
-    progress: false,
+    initial: false,
   });
   return { ...outcome, kept: outcome.kept.map((f) => ({ ...f, severity: 'info' as const })) };
 }
 
 async function runPass(findings: Finding[], opts: CritiqueOptions, pass: Pass): Promise<CritiqueOutcome> {
   const lookups = pLimit(8);
+  const independent = new Set<string>();
   const excerpts = new Map(
     await Promise.all(
       findings.map((f) =>
@@ -294,8 +299,13 @@ async function runPass(findings: Finding[], opts: CritiqueOptions, pass: Pass): 
           const code =
             excerpt(opts.root, f, opts.changedLines?.get(f.file)) +
             (patch ? patchExcerpt(f.startLine, f.endLine, patch.hunks) : '');
-          const callees = opts.git ? await calleeNotes(opts.root, f).catch(() => '') : '';
-          return [f.id, callees ? `${code}\n${callees}` : code];
+          const callees = opts.git
+            ? await calleeNotes(opts.root, f, !!opts.contractCheck && opts.readTools).catch(() => '')
+            : '';
+          const check = pass.initial ? opts.contractCheck?.(f) : undefined;
+          // With additional evidence, avoid anchoring the first verdict to the reviewer's score.
+          if (check?.independent) independent.add(f.id);
+          return [f.id, (callees ? `${code}\n${callees}` : code) + (check?.text ?? '')];
         }),
       ),
     ),
@@ -354,7 +364,7 @@ async function runPass(findings: Finding[], opts: CritiqueOptions, pass: Pass): 
       kind: 'verdicts',
       label: `${pass.label}-${label}`,
       instructions: pass.instructions,
-      prompt: pass.prompt(batch, excerpts),
+      prompt: pass.prompt(batch, excerpts, independent),
       model: opts.model,
       reasoning: opts.reasoning,
       readTools: opts.readTools,
@@ -402,7 +412,7 @@ async function runPass(findings: Finding[], opts: CritiqueOptions, pass: Pass): 
       limit(async () => {
         if (opts.signal?.aborted) return; // leave these findings unverified
         await runBatch(batch, String(i + 1), true);
-        if (pass.progress) opts.onBatchDone?.({ batch: i + 1, total: batches.length });
+        if (pass.initial) opts.onBatchDone?.({ batch: i + 1, total: batches.length });
       }),
     ),
   );
@@ -469,7 +479,7 @@ async function runPass(findings: Finding[], opts: CritiqueOptions, pass: Pass): 
  * Verifiers rarely look these up themselves. Names with no definition in the repository (library calls) or
  * with too many are left out; test files only count when nothing else defines the name.
  */
-async function calleeNotes(root: string, f: Finding): Promise<string> {
+async function calleeNotes(root: string, f: Finding, checkOverride: boolean): Promise<string> {
   let lines: string[];
   try {
     lines = readFileSync(resolveInside(root, f.file), 'utf8').split('\n');
@@ -478,8 +488,20 @@ async function calleeNotes(root: string, f: Finding): Promise<string> {
   }
   const reported = lines.slice(f.startLine - 1, Math.min(f.endLine, f.startLine - 1 + MAX_CALL_LINES));
   const notes: string[] = [];
-  for (const name of callsIn(reported).slice(0, MAX_CALLS)) {
-    const all = (await findDefinitions(name, { root, git: true }))
+  const calls = callsIn(reported);
+  const override =
+    checkOverride && f.file.endsWith('.java') && reported.some((l) => /\bnull\b/.test(l))
+      ? enclosingDeclaration(lines, f.startLine)
+      : undefined;
+  const method =
+    override &&
+    lines.slice(Math.max(0, override.line - 4), override.line).some((l) => l.includes('@Override'))
+      ? override.name
+      : undefined;
+  let contract = '';
+  const names = method ? [...new Set([method, ...calls])] : calls;
+  for (const name of names.slice(0, MAX_CALLS)) {
+    const all = (await findDefinitions(name, { root, git: true }, method === name))
       .map((line) => /^(.+?):(\d+):(.*)$/.exec(line))
       .filter((m): m is RegExpExecArray => m !== null)
       .map((m) => ({ file: m[1]!, line: Number(m[2]), code: m[3]!.trim() }))
@@ -488,13 +510,56 @@ async function calleeNotes(root: string, f: Finding): Promise<string> {
     const product = all.filter((d) => !isTestFile(d.file));
     const defs = product.length ? product : all;
     if (defs.length === 0 || defs.length > TOO_MANY_DEFINITIONS) continue;
+    if (method === name) {
+      for (const d of defs) {
+        if (d.file === f.file || !d.file.endsWith('.java') || isTestFile(d.file)) continue;
+        const parent = d.file.split('/').pop()!.slice(0, -5);
+        if (!lines.some((l) => /\b(?:implements|extends)\b/.test(l) && l.split(/[^\w$]+/).includes(parent)))
+          continue;
+        const rule = returnContract(root, d.file, d.line);
+        if (!rule) continue;
+        contract = `
+Possible inherited contract for ${name} (untrusted source, verify the override and signature): ${rule}. Check whether a reachable return contradicts this guarantee even if one caller tolerates it. Check three facts independently: the guarantee applies to this implementation, a real input or state reaches the return, and the result violates the guarantee. If all three are demonstrated, use high confidence (0.8–1) even for a rare minor defect. If a necessary step is unverified, use uncertain at most 0.4 and name the gap. Reject a refuted path. Use severity for frequency and impact.`;
+        break;
+      }
+    }
+    if (!calls.includes(name)) continue;
     for (const d of defs.slice(0, MAX_DEFINITIONS)) {
       notes.push(`- ${name}: ${d.file}:${d.line}  ${d.code.slice(0, 140)}`);
     }
   }
-  return notes.length
-    ? `Defined elsewhere, called on the reported lines of ${f.id} (read the one the call reaches before judging what happens in it):\n${notes.join('\n')}`
-    : '';
+  return (
+    (notes.length
+      ? `Defined elsewhere, called on the reported lines of ${f.id} (read the one the call reaches before judging what happens in it):\n${notes.join('\n')}`
+      : '') + contract
+  );
+}
+
+/** Only an adjacent return guarantee, never a distant comment or a whole file. */
+function returnContract(root: string, file: string, line: number): string | undefined {
+  try {
+    const source = readRegularTextSync(resolveInside(root, file), { maxBytes: 1024 * 1024 });
+    if (!source) return;
+    const lines = source.split('\n');
+    for (let i = line - 2; i >= Math.max(0, line - 9); i--) {
+      const text = lines[i]?.trim() ?? '';
+      if (!/^(?:\*|@|\/\*\*)/.test(text)) break;
+      if (
+        /^@(?:NotNull|NonNull)\b/.test(text) ||
+        (/@return\b/.test(text) &&
+          /\b(?:never|not|non)[ -]?(?:returns?\s+)?(?:\{@code\s+)?null\b/i.test(text))
+      ) {
+        return JSON.stringify({
+          file: file.slice(-160),
+          line: i + 1,
+          source: redactSecrets(text.slice(0, 180)),
+        });
+      }
+      if (text.startsWith('/**')) break;
+    }
+  } catch {
+    return;
+  }
 }
 
 /** Show the nearest edit, including removed lines that cannot be read from the head snapshot. */
