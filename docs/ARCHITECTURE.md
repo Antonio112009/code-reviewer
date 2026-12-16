@@ -217,7 +217,8 @@ The alternative `--hybrid-economy` preset enables `review.tieredCritique` and se
 The review role supplies the first verifier and note checks. The critique role handles retained
 high-impact or disputed findings and selected rejections. Each verification cache key uses the
 actual role for that pass. All verdict tasks can use the verification budget reserve, independent
-of the model used. The funnel counts selected escalations, including cached ones.
+of the model used. The funnel counts selected escalations and tracks cached and missing answers separately.
+A missing first verdict counts as unverified. A missing second verdict preserves the first decision.
 
 With `review.recheckRejections` enabled, `review/critique.ts` selects at most two rejections from the
 first critic before running the usual second opinions. It checks them afterwards, using a distinct

@@ -7,6 +7,7 @@ import {
   coverageRows,
   deepenAdviceText,
   depthLabel,
+  escalationLabel,
   failureAdvice,
   fallbackLabel,
   formatDuration,
@@ -315,7 +316,9 @@ export function renderMarkdown(run: RunRecord): string {
   out.push(`| Duration | ${formatDuration(run.durationMs)} |`);
   out.push(`| Tokens | ${cell(tokensLabel(run))} |`);
   const cost = costLabel(run);
+  const escalations = escalationLabel(run);
   if (cost) out.push(`| Cost | ${cell(cost)} |`);
+  if (escalations) out.push(`| Escalations | ${cell(escalations)} |`);
   const cached = cacheLabel(run);
   if (cached) out.push(`| Cache | ${cell(cached)} |`);
   const failed = run.chunks.filter((c) => c.status === 'failed');

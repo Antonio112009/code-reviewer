@@ -319,7 +319,9 @@ API and savings depend on how many findings need both models.
 For custom roles set `review.tieredCritique: true` with self-critique and second opinions enabled.
 The first check uses the review role and its reasoning level. Escalations use the critique role.
 The JSON report records the number of findings selected for escalation in `funnel.escalated`,
-including cached verdicts and rejection checks. When escalation calls run, `escalationCost` shows their
+including cached verdicts and rejection checks. The CLI, Markdown and HTML summaries split these into
+fresh verdicts, cache hits and missing answers. JSON provides the last two counts in
+`funnel.escalationResults` when findings were selected. When escalation calls run, `escalationCost` shows their
 subtotal. The critique stage and overall cost already include that amount.
 
 ### Rechecking rejected findings (experimental)

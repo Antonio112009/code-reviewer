@@ -1903,6 +1903,7 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
     const rejected: Finding[] = [...validated.dropped, ...hintRejected];
     let final = unique;
     let secondOpinions = 0;
+    let escalationResults: NonNullable<RunRecord['funnel']>['escalationResults'];
     let rejectionChecks: NonNullable<RunRecord['funnel']>['rejectionChecks'];
     const aborted = () => req.signal?.aborted === true;
 
@@ -1992,6 +1993,7 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
           subtotal.add(outcome.escalationSpend);
           run.escalationCost = subtotal.summary();
         }
+        escalationResults = outcome.escalationResults;
         secondOpinions = outcome.secondOpinions ?? 0;
         rejectionChecks = outcome.rejectionChecks;
         if (outcome.secondOpinions) {
@@ -2084,20 +2086,22 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
     const advisory = final.filter(isAdvisory);
     if (advisory.length) run.advisory = sortFindings(advisory);
     run.rejected = sortFindings(rejected);
-    const verdictsOf = (list: readonly Finding[]) => list.map((f) => f.critique?.verdict);
-    const kept = [...final, ...notes];
+    const verdicts = [...final, ...notes].map((f) =>
+      f.critique?.unverified ? undefined : f.critique?.verdict,
+    );
     run.funnel = {
       reported: collected.filter((f) => f.origin !== 'static').length,
       static: collected.filter((f) => f.origin === 'static').length,
       validated: validated.kept.length,
       deduped: unique.length,
       ...(tiered ? { escalated: secondOpinions } : {}),
+      ...(escalationResults ? { escalationResults } : {}),
       ...(rejectionChecks ? { rejectionChecks } : {}),
       critiqued: {
-        confirmed: verdictsOf(kept).filter((v) => v === 'confirmed').length,
-        uncertain: verdictsOf(kept).filter((v) => v === 'uncertain').length,
+        confirmed: verdicts.filter((v) => v === 'confirmed').length,
+        uncertain: verdicts.filter((v) => v === 'uncertain').length,
         rejected: rejected.filter((f) => f.droppedReason === 'critique').length,
-        unverified: kept.filter((f) => !f.critique).length,
+        unverified: verdicts.filter((v) => !v).length,
       },
       belowThreshold: rejected.filter(
         (f) => f.droppedReason === 'below-threshold' || f.droppedReason === 'below-severity',

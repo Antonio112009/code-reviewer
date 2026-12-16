@@ -219,6 +219,8 @@ export interface AuthorInfo {
 }
 
 export interface CritiqueInfo {
+  /** Synthetic uncertain verdict when the first verifier gave no answer. */
+  unverified?: true;
   verdict: Verdict;
   confidence: number;
   reason: string;
@@ -657,6 +659,8 @@ export interface RunRecord {
     deduped: number;
     /** Findings selected for the stronger verifier, including cached verdicts. */
     escalated?: number;
+    /** Subsets of escalated. The remainder received fresh verdicts. */
+    escalationResults?: { cached: number; missing: number };
     /** Optional independent checks of first-pass rejections, before threshold filtering. */
     rejectionChecks?: { selected: number; restored: number; cached: number };
     critiqued: { confirmed: number; uncertain: number; rejected: number; unverified: number };

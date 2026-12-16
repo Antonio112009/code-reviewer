@@ -140,6 +140,24 @@ export function costLabel(run: Pick<RunRecord, 'cost'>): string | undefined {
   return `${known} + unknown (${how}; ${c.unknownTasks} model call${c.unknownTasks === 1 ? '' : 's'} without cost: ${hint})`;
 }
 
+/** Tiered verification is a subset of the critique stage, including any failed calls. */
+export function escalationLabel(run: Pick<RunRecord, 'funnel' | 'escalationCost'>): string | undefined {
+  const count = run.funnel?.escalated;
+  if (count === undefined) return undefined;
+  const results = run.funnel?.escalationResults;
+  const parts = [`${count} selected`];
+  if (results) {
+    parts.push(
+      `${count - results.cached - results.missing} fresh`,
+      `${results.cached} cached`,
+      `${results.missing} without verdict`,
+    );
+  }
+  const cost = costLabel({ cost: run.escalationCost });
+  if (cost) parts.push(`${cost} included in total`);
+  return parts.join(' · ');
+}
+
 /**
  * `4 of 5 chunks and 3 of 3 verdicts from the cache, ≈ 120k tokens saved`; undefined when the cache was off.
  */

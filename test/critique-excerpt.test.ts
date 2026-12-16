@@ -3,6 +3,7 @@ import { parseUnifiedDiff } from '../src/git/diff-parser';
 import { MockProvider } from '../src/providers/mock';
 import { ProviderRegistry } from '../src/providers/registry';
 import type { AgentResult, AgentTask, Provider } from '../src/providers/types';
+import { escalationLabel } from '../src/report/common';
 import { critiqueFindings, rejectionCandidates } from '../src/review/critique';
 import { runReview } from '../src/review/pipeline';
 import type { Finding } from '../src/types';
@@ -348,10 +349,18 @@ describe('second opinion', () => {
       );
       const out = await critiqueFindings([candidate], {
         ...opts,
-        secondOpinion: { ...opts.secondOpinion, recheckRejected: mode === 'off' ? undefined : { changes } },
+        secondOpinion: {
+          ...opts.secondOpinion,
+          escalation: { provider, reasoning: opts.reasoning },
+          recheckRejected: mode === 'off' ? undefined : { changes },
+        },
       });
       expect(tasks).toHaveLength(mode === 'off' ? 1 : 2);
       if (mode !== 'off') {
+        expect(out.escalationResults).toEqual({
+          cached: 0,
+          missing: mode === 'failed' || mode === 'missing' ? 1 : 0,
+        });
         expect(tasks[1]?.prompt).toContain('Getter returns null');
         expect(tasks[1]?.prompt).not.toMatch(/FIRST REASON|Title from first critic|firstVerdict/);
         expect(tasks[1]?.instructions).toContain('interface documentation');
@@ -629,6 +638,9 @@ it('routes initial checks and notes to the review model, separating cache entrie
   expect(result.options.tieredCritique).toBe(true);
   expect(result.funnel?.escalated).toBe(1);
   expect(result.escalationCost?.amount).toBe(1);
+  expect(escalationLabel(result)).toMatch(
+    /1 selected · 1 fresh · 0 cached · 0 without verdict .*included in total/,
+  );
   expect(result.stages?.critique?.cost?.amount).toBe(2);
   expect(result.cost?.amount).toBe(3);
   expect(
@@ -639,7 +651,9 @@ it('routes initial checks and notes to the review model, separating cache entrie
     ['notes-1', 'fast', 'medium'],
   ]);
   provider.tasks.length = 0;
-  expect((await review(true)).escalationCost).toBeUndefined();
+  const cached = await review(true);
+  expect(cached.escalationCost).toBeUndefined();
+  expect(escalationLabel(cached)).toBe('1 selected · 0 fresh · 1 cached · 0 without verdict');
   expect(provider.tasks).toHaveLength(0);
 });
 
@@ -698,3 +712,41 @@ it('sends serious, disputed and selected rejected findings to the stronger verif
   expect(prompts).not.toContain('"id": "simple"');
   for (const id of ['downgraded', 'unsure', 'rejected', 'risk']) expect(prompts).toContain(`"id": "${id}"`);
 });
+
+it.each(['critique', 'second-opinion'])(
+  'counts an omitted %s verdict separately from uncertainty',
+  async (pass) => {
+    const config = testConfig((c) => {
+      c.review.secondOpinion = true;
+      c.review.tieredCritique = true;
+      c.cache.enabled = false;
+      c.output.formats = [];
+    });
+    const provider = new Recording();
+    const record = provider.run.bind(provider);
+    provider.run = async (task) => {
+      const result = await record(task);
+      if (task.label.startsWith(`${pass}-`)) result.submission.verdicts = [];
+      return result;
+    };
+    const registry = new ProviderRegistry(config, silentLogger);
+    (registry as unknown as { instances: Map<string, Provider> }).instances.set('mock', provider);
+    const { run } = await runReview({
+      command: 'review',
+      cwd: repo.root,
+      base: 'main',
+      head: 'feature',
+      config,
+      logger: silentLogger,
+      providers: registry,
+      skipPreflight: true,
+    });
+    if (pass === 'critique') {
+      expect(run?.funnel?.critiqued).toMatchObject({ unverified: 1, uncertain: 0 });
+      expect(run?.funnel?.escalated).toBe(0);
+    } else {
+      expect(run?.funnel?.critiqued).toMatchObject({ unverified: 0, confirmed: 1 });
+      expect(run?.funnel?.escalationResults).toEqual({ cached: 0, missing: 1 });
+    }
+  },
+);

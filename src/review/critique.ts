@@ -109,6 +109,9 @@ export interface CritiqueOutcome {
   warnings: string[];
   /** Findings whose verdict came from the cache. */
   cachedVerdicts: number;
+  /** Findings without an answer in this pass, including skipped or failed batches. */
+  missingVerdicts: number;
+  escalationResults?: { cached: number; missing: number };
   /** Findings that went to a second verifier (`secondOpinion`). */
   secondOpinions?: number;
   /** Subset of spend for the escalation route, including failed attempts. */
@@ -142,13 +145,20 @@ export async function critiqueFindings(findings: Finding[], opts: CritiqueOption
   const range = opts.secondOpinion;
   if (!range || opts.signal?.aborted) return first;
   const initialCalls = first.spend.length;
+  const results = { cached: 0, missing: 0 };
+  const includePass = (pass: CritiqueOutcome) => {
+    first.spend.push(...pass.spend);
+    first.warnings.push(...pass.warnings);
+    results.cached += pass.cachedVerdicts;
+    results.missing += pass.missingVerdicts;
+  };
   const verifier = range.escalation ? { ...opts, ...range.escalation } : opts;
   // Secrets and vulnerable dependencies cannot be dismissed, unverified findings have no first opinion.
   const borderline = first.kept.filter(
     (f) =>
       !f.nonRejectable &&
       f.critique !== undefined &&
-      f.critique.reason !== NOT_VERIFIED &&
+      !f.critique.unverified &&
       ((range.escalation &&
         (f.critique.verdict === 'uncertain' ||
           f.severity === 'critical' ||
@@ -181,8 +191,7 @@ export async function critiqueFindings(findings: Finding[], opts: CritiqueOption
       return replacement.droppedReason ? [] : [replacement];
     });
     first.rejected.push(...second.rejected);
-    first.spend.push(...second.spend);
-    first.warnings.push(...second.warnings);
+    includePass(second);
     first.secondOpinions = borderline.length;
   }
   if (disputed.length && !opts.signal?.aborted) {
@@ -190,8 +199,7 @@ export async function critiqueFindings(findings: Finding[], opts: CritiqueOption
     const restored = new Set(checked.kept.map((f) => f.id));
     first.rejected = first.rejected.filter((f) => !restored.has(f.id));
     first.kept.push(...checked.kept);
-    first.spend.push(...checked.spend);
-    first.warnings.push(...checked.warnings);
+    includePass(checked);
     first.secondOpinions = borderline.length + disputed.length;
     first.rejectionChecks = {
       selected: disputed.length,
@@ -199,6 +207,7 @@ export async function critiqueFindings(findings: Finding[], opts: CritiqueOption
       cached: checked.cachedVerdicts,
     };
   }
+  if (range.escalation && first.secondOpinions) first.escalationResults = results;
   if (range.escalation && first.spend.length > initialCalls)
     first.escalationSpend = first.spend.slice(initialCalls);
   return first;
@@ -414,6 +423,7 @@ async function runPass(findings: Finding[], opts: CritiqueOptions, pass: Pass): 
         critique: {
           verdict: 'uncertain',
           confidence: f.confidence,
+          unverified: true,
           reason: NOT_VERIFIED,
           originalConfidence: f.confidence,
         },
@@ -443,7 +453,14 @@ async function runPass(findings: Finding[], opts: CritiqueOptions, pass: Pass): 
     } else if (v.verdict.verdict === 'rejected') rejected.push({ ...updated, droppedReason: 'critique' });
     else kept.push(updated);
   }
-  return { kept, rejected, spend, warnings, cachedVerdicts };
+  return {
+    kept,
+    rejected,
+    spend,
+    warnings,
+    cachedVerdicts,
+    missingVerdicts: findings.length - verdicts.size,
+  };
 }
 
 /**
