@@ -292,6 +292,22 @@ reviewers wrote: F1 12.9% → 15.3% on those 30 pull requests and 10.6% → 13.9
 same price and precision. `review.notes: false` or `--no-notes` turns them off; `review.maxNotes` (5) caps
 them.
 
+### Adaptive review (experimental)
+
+Run `code-reviewer review --adaptive --dry-run` to see which chunks would get a second pass and why.
+Remove `--dry-run` to run it. Use `--quick` as a shortcut for `--essential`.
+
+`--adaptive` looks for changes to access control, payments, data mutation and concurrency. It also
+selects chunks with serious static hints or changed declarations with known consumers. These heuristics
+can miss a risk or select a harmless change. A selected chunk gets the same independent second pass as
+`--deepen`. If every chunk qualifies, budget for two passes. With second opinions enabled, a downgrade
+from major or critical also gets another check. Publication thresholds stay the same.
+
+Set `review.adaptive: true` to enable it in config. Use `--no-adaptive` to turn it off. Choose one of
+`--adaptive` and `--deepen` on the command line. In config, `deepen: true` takes precedence.
+The benchmark numbers below measure the all-chunk second pass. Adaptive review has no measured
+real-world precision or recall yet.
+
 ### A second pass for important changes (`--deepen`)
 
 One review pass misses about a quarter of the real defects a second one finds: on 30 real pull requests a
@@ -518,6 +534,7 @@ prompt, skill, model and depth changes can be compared by numbers:
 code-reviewer eval                                  # the built-in corpus: 17 cases, 8 stacks
 code-reviewer eval --filter security --repeat 3     # a subset, three runs per case (LLM variance)
 code-reviewer eval --model opus --compare latest    # deltas against the previous eval
+code-reviewer eval --adaptive --compare latest --max-recall-drop 0.02
 code-reviewer eval my-cases/ --min-recall 0.7       # your own cases as a CI gate
 ```
 

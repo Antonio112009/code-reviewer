@@ -140,6 +140,10 @@ function renderFinding(f: Finding, n: number): string {
       fence(f.replacement),
     );
   }
+  if (f.critique?.originalSeverity && f.critique.originalSeverity !== f.severity)
+    lines.push('', `> **Severity:** ${f.critique.originalSeverity} → ${f.severity}`);
+  if (f.critique?.firstOpinion)
+    lines.push('', `> **First opinion:** ${mdLine(f.critique.firstOpinion.reason)}`);
   if (f.critique?.reason) lines.push('', `> **Critic:** ${mdLine(f.critique.reason)}`);
   if (f.critique?.originalTitle)
     lines.push(`> Title corrected by the critic; the reviewer wrote: ${mdLine(f.critique.originalTitle)}`);

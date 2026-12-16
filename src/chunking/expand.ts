@@ -344,7 +344,11 @@ export async function expandChunks(
   for (const chunk of chunks) {
     opts.signal?.throwIfAborted();
     const own = chunk.files.map((f) => byPath.get(f)).filter((u): u is ReviewUnit => u !== undefined);
-    const symbols = own.flatMap(changedSymbols).slice(0, limits.symbols);
+    // Apply the budget across files. Body edits in the first file must not crowd out a removed API.
+    const symbols = own
+      .flatMap(changedSymbols)
+      .sort((a, b) => RANK[b.kind] - RANK[a.kind])
+      .slice(0, limits.symbols);
     if (symbols.length) chunk.declarations = symbols.map(({ name, file, kind }) => ({ name, file, kind }));
     const callees = calledNames(own)
       .filter((n) => !symbols.some((s) => s.name === n))

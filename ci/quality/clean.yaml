@@ -1,0 +1,8 @@
+title: A rename leaves the value unchanged
+base:
+  src/display.ts: |
+    export const label = "Total";
+head:
+  src/display.ts: |
+    export const caption = "Total"; // BUG(major): false positive on a rename
+expect: []

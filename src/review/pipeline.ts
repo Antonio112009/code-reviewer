@@ -83,6 +83,7 @@ import type {
 import { newRunId, shortHash } from '../util/ids';
 import type { Logger } from '../util/logger';
 import { packageVersion } from '../util/paths';
+import { riskReasons } from './adaptive';
 import { deepenAdvice } from './advice';
 import { attributeFindings } from './attribution';
 import { coverageMap, type PartResult } from './coverage';
@@ -759,6 +760,9 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
   const chunkSkills = new Map<string, SkillMatch[]>();
   /** Skills that matched a chunk but did not fit the skill budget (best first): listed by their topics. */
   const chunkSkillsDropped = new Map<string, Skill[]>();
+  const adaptive = config.review.adaptive === true && !config.review.deepen;
+  const selected = new Map<string, string[]>();
+  const repeat = (c: Chunk) => config.review.deepen || selected.has(c.id);
   const chunkHints = new Map<string, StaticHit[]>();
   const chunkStack = new Map<string, string>();
   /**
@@ -770,6 +774,10 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
     const owned = chunk.files.map((f) => unitByPath.get(f)).filter((u): u is ReviewUnit => u !== undefined);
     const { shown: hints, overflow } = hintsForChunk(analysis.hits, chunk, config.analyzers.maxHintsPerChunk);
     chunkHints.set(chunk.id, hints);
+    if (adaptive) {
+      const reasons = riskReasons(chunk, unitByPath, [...hints, ...overflow]);
+      if (reasons.length) selected.set(chunk.id, reasons);
+    }
     for (const h of [...hints, ...overflow]) {
       if (h.nonRejectable && !mustReport.has(h.id))
         mustReport.set(h.id, { hit: h, chunkId: chunk.id, claimedBy: new Set() });
@@ -838,6 +846,7 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
         ? { skillsDropped: chunkSkillsDropped.get(c.id)!.map((s) => s.id) }
         : {}),
       groupReasons: c.groupReasons ?? [],
+      ...(selected.has(c.id) ? { adaptiveReasons: selected.get(c.id) } : {}),
       hints: chunkHints.get(c.id)?.length ?? 0,
       timeoutMs: taskTimeoutMs(config.review, c.tokens),
     })),
@@ -852,11 +861,12 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
   const promptTokens = chunks.reduce(
     (n, c) =>
       n +
-      c.tokens +
-      instructionTokens +
-      (chunkSkills.get(c.id) ?? []).reduce((k, m) => k + m.skill.tokens, 0) +
-      estimateTokens(skillSummaries(chunkSkillsDropped.get(c.id) ?? []).join('\n')) +
-      (chunkHints.get(c.id)?.length ?? 0) * TOKENS_PER_HINT,
+      (repeat(c) ? 2 : 1) *
+        (c.tokens +
+          instructionTokens +
+          (chunkSkills.get(c.id) ?? []).reduce((k, m) => k + m.skill.tokens, 0) +
+          estimateTokens(skillSummaries(chunkSkillsDropped.get(c.id) ?? []).join('\n')) +
+          (chunkHints.get(c.id)?.length ?? 0) * TOKENS_PER_HINT),
     0,
   );
   if (chunks.length) {
@@ -864,7 +874,11 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
       {
         provider: routing.review.provider,
         model: routing.review.model,
-        usage: { inputTokens: promptTokens, outputTokens: 0, requests: chunks.length },
+        usage: {
+          inputTokens: promptTokens,
+          outputTokens: 0,
+          requests: chunks.length + chunks.filter(repeat).length,
+        },
       },
       config.pricing,
     );
@@ -926,6 +940,7 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
       advisoryConfidence: config.review.advisoryConfidence,
       secondOpinion: config.review.secondOpinion,
       deepen: config.review.deepen,
+      ...(adaptive ? { adaptive } : {}),
       sweep: config.review.sweep,
       chunking: chunkingUsed,
       notes: config.review.notes,
@@ -969,6 +984,7 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
         : {}),
       status: 'pending',
       findings: 0,
+      ...(selected.has(c.id) ? { adaptiveReasons: selected.get(c.id) } : {}),
       hints: chunkHints.get(c.id)?.length ?? 0,
       timeoutMs: taskTimeoutMs(config.review, c.tokens),
     })),
@@ -1550,7 +1566,7 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
             cacheUse!.saved.inputTokens += entry.usage?.inputTokens ?? 0;
             cacheUse!.saved.outputTokens += entry.usage?.outputTokens ?? 0;
             const cached = await fromCache(entry, chunk, part, hints);
-            if (config.review.deepen) await deepen(cached, chunk, part, hints, task);
+            if (repeat(chunk)) await deepen(cached, chunk, part, hints, task);
             return [cached];
           }
           const halves = entry?.kind === 'split' && level < MAX_SPLIT_LEVEL ? splitChunk(part) : undefined;
@@ -1566,7 +1582,7 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
           const out = await reviewOnce(chunk, part, hints, task);
           // The first pass is cached alone (shared with runs without --deepen); the second pass on its own.
           await remember(out, task, chunk, part);
-          if (config.review.deepen && !out.salvaged) await deepen(out, chunk, part, hints, task);
+          if (repeat(chunk) && !out.salvaged) await deepen(out, chunk, part, hints, task);
           return [out];
         } catch (err) {
           const failure = failureKindOf(err, req.signal);
@@ -1940,6 +1956,7 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
             ? {
                 secondOpinion: {
                   ...secondOpinionRange(config.review),
+                  recheckDowngrades: adaptive,
                   ...(cache
                     ? { cache: critiqueCache(cache, secondOpinionInstructions(mode, depth, dependencies)) }
                     : {}),
@@ -2089,7 +2106,7 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
     run.durationMs = Date.now() - startedAt;
     const cost = meter.summary();
     if (cost) run.cost = cost;
-    const deepenTip = deepenAdvice(run, config.review.deepen);
+    const deepenTip = deepenAdvice(run, config.review.deepen || adaptive);
     if (deepenTip) run.advice = { deepen: deepenTip };
     if (cacheUse) run.cache = cacheUse;
     await cache

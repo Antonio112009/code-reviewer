@@ -136,6 +136,8 @@ export function renderPlanText(
     out.push(`  ${head}`);
     const pad = ' '.repeat(2 + idWidth + 2);
     out.push(`${pad}${c.dim('files  ')}  ${list(ch.files, theme)}`);
+    if (ch.adaptiveReasons?.length)
+      out.push(`${pad}${c.dim('second pass')}  ${ch.adaptiveReasons.map(clean).join(', ')}`);
     if (ch.contextFiles.length) out.push(`${pad}${c.dim('context')}  ${c.dim(list(ch.contextFiles, theme))}`);
     if (ch.skills.length) {
       const skills = ch.skills.map((s) => {

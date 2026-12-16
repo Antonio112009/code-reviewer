@@ -402,6 +402,7 @@ export function stagesLabel(run: Pick<RunRecord, 'options'>): string | undefined
     o.selfCritique ? 'critic' : 'no critic',
     ...(o.selfCritique && o.secondOpinion ? ['second opinion'] : []),
     ...(o.notes ? [`maintainability notes${o.maxNotes ? ` (max ${o.maxNotes})` : ''}`] : []),
+    ...(o.adaptive ? ['adaptive second pass'] : []),
     ...(o.deepen ? ['second pass (--deepen)'] : []),
     ...(o.sweep ? ['whole-change sweep (--sweep)'] : []),
     ...(o.audit ? ['function audit'] : []),

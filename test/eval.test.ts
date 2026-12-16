@@ -870,6 +870,17 @@ describe('code-reviewer eval (CLI)', () => {
     expect(stderr).toMatch(/recall .* is below --min-recall 90%/);
   });
 
+  it('gates loss against the same corpus and rejects mismatched baselines before review', async () => {
+    const baseline = JSON.parse((await cli('--no-self-critique', '--json')).stdout) as EvalResult;
+    const compared = await cli('--compare', baseline.id, '--max-recall-drop', '0', '--json');
+    expect(compared.code).toBe(1);
+    expect(compared.stderr).toContain('recall fell');
+    const invalid = await cli('--compare', baseline.id, '--filter', 'clean', '--max-precision-drop', '0.02');
+    expect(invalid.code).toBe(2);
+    expect(invalid.stderr).toContain('same corpus');
+    expect((await cli('--max-recall-drop', '0')).code).toBe(2);
+  });
+
   it('drops minor findings at essential depth and rejects bad flags', async () => {
     const essential = JSON.parse(
       (await cli('--json', '--essential', '--filter', 'javascript', '--min-precision', '0.5')).stdout,

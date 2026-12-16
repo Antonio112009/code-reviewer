@@ -68,7 +68,7 @@ export interface CritiqueOptions {
    * A second verifier for findings the first one kept with a confidence in [min, max): it is asked to refute
    * each one with code the first did not read, and its verdict replaces the first (`critique.firstOpinion`).
    */
-  secondOpinion?: { min: number; max: number; cache?: CritiqueCache };
+  secondOpinion?: { min: number; max: number; recheckDowngrades?: boolean; cache?: CritiqueCache };
 }
 
 /** One verification pass: what the verifier is told and how findings are grouped. */
@@ -131,8 +131,10 @@ export async function critiqueFindings(findings: Finding[], opts: CritiqueOption
       !f.nonRejectable &&
       f.critique !== undefined &&
       f.critique.reason !== NOT_VERIFIED &&
-      f.confidence >= range.min &&
-      f.confidence < range.max,
+      ((f.confidence >= range.min && f.confidence < range.max) ||
+        (range.recheckDowngrades &&
+          ((f.critique.originalSeverity === 'critical' && f.severity !== 'critical') ||
+            (f.critique.originalSeverity === 'major' && (f.severity === 'minor' || f.severity === 'info'))))),
   );
   if (borderline.length === 0) return first;
   const second = await runPass(borderline, opts, {

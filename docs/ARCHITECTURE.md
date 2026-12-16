@@ -207,7 +207,15 @@ reported ("reportedBy"), as evidence to check, not a verdict. The first pass is 
 the second under its own (`SECOND_PASS`), so a run with `--deepen` after one without it pays only for the
 second pass. A failed second pass keeps the first and its usage.
 
-Without `--deepen`, `review/advice.ts` suggests it after a run with findings (`run.advice.deepen`: every
+In adaptive mode (`review.adaptive`, off by default), `review/adaptive.ts` selects whole chunks before
+any review calls. It checks paths and edited lines, static hints and unchanged consumers from the impact
+map. Expansion ranks removals and changed signatures across files before applying the symbol limit.
+Plans and chunk records carry `adaptiveReasons`. Input estimates count selected prompts twice.
+A recovery split inherits its parent selection. Cached and fresh first passes use the same selection.
+The second verifier also checks retained major or critical downgrades when enabled. Its cache key
+includes the first verdict, reason and reviewer severity. Reports retain both opinions.
+
+With neither second-pass mode enabled, `review/advice.ts` suggests it after a run with findings (`run.advice.deepen`: every
 reviewed chunk and an estimate of `DEEPEN_COST_FACTOR` × the first pass's cost, left out when a chunk's cost is
 unknown); `deepenAdviceText` renders it in the summary and the markdown report.
 ### The change's intent (`review.intent`, `--intent`; experimental, off)

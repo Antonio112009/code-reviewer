@@ -32,6 +32,7 @@ export const PHASES = [
 export type PhaseId = (typeof PHASES)[number];
 
 export interface PlannedChunk {
+  adaptiveReasons?: string[];
   id: string;
   files: string[];
   contextFiles: string[];

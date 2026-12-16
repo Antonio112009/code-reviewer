@@ -26,6 +26,7 @@ import { addPublishTargetOptions, type PublishCliFlags, postRun } from './publis
 export interface ReviewFlags {
   depth?: string;
   essential?: boolean;
+  quick?: boolean;
   full?: boolean;
   minSeverity?: string;
   base?: string;
@@ -72,6 +73,7 @@ export interface ReviewFlags {
   passes?: string;
   audit?: boolean;
   deepen?: boolean;
+  adaptive?: boolean;
   sweep?: boolean;
   batch?: boolean;
   /** `--intent` / `--no-intent`: the change's description and commit messages in the prompts (`review.intent`). */
@@ -118,9 +120,12 @@ export function parseNumber(
 /** Translates non-role CLI flags into the highest-priority config layer. */
 export function flagsToOverrides(f: ReviewFlags): PartialConfig {
   const review: NonNullable<PartialConfig['review']> = {};
+  if (f.quick && (f.full || (f.depth && f.depth !== 'essential')))
+    throw new Error('--quick requires essential depth.');
   if (f.essential && f.full) throw new Error('Use either --essential or --full, not both.');
   const depth =
-    parseEnum(f.depth, REVIEW_DEPTHS, '--depth') ?? (f.essential ? 'essential' : f.full ? 'full' : undefined);
+    parseEnum(f.depth, REVIEW_DEPTHS, '--depth') ??
+    (f.essential || f.quick ? 'essential' : f.full ? 'full' : undefined);
   if (depth) review.depth = depth;
   const minSeverity = parseEnum(f.minSeverity, SEVERITIES, '--min-severity');
   if (minSeverity) review.minSeverity = minSeverity;
@@ -265,7 +270,15 @@ export function applyRunFlags(config: Config, f: ReviewFlags): void {
     config.review.passes = passes.map((p) => parseEnum(p, REVIEW_PASSES, '--passes')!);
   }
   if (f.audit) config.review.audit = true;
-  if (f.deepen) config.review.deepen = true;
+  if (f.adaptive && f.deepen) throw new Error('Choose either --adaptive or --deepen.');
+  if (f.adaptive !== undefined) {
+    config.review.adaptive = f.adaptive;
+    if (f.adaptive) config.review.deepen = false;
+  }
+  if (f.deepen) {
+    config.review.deepen = true;
+    config.review.adaptive = false;
+  }
   if (f.sweep !== undefined) config.review.sweep = f.sweep;
   if (f.batch !== undefined) config.review.batch = f.batch;
   if (f.intent !== undefined) config.review.intent = f.intent;
@@ -452,6 +465,7 @@ export function addTuningOptions(cmd: Command): Command {
       'full (every real defect; the default) | essential (serious production issues only, fewer tokens)',
     )
     .option('--essential', 'same as --depth essential')
+    .option('--quick', 'alias for --essential')
     .option('--full', 'same as --depth full (the default)')
     .option('--min-severity <severity>', `drop findings below this severity (${SEVERITIES.join('|')})`)
     .option('--self-critique', 'verify findings with a second pass (default from config)')
@@ -476,6 +490,8 @@ export function addRunLimitOptions(cmd: Command): Command {
       '--passes <list>',
       'review passes per chunk: general | local,contracts (changed lines, then consumers)',
     )
+    .option('--adaptive', 'experimental: repeat high-risk chunks and recheck major severity downgrades')
+    .option('--no-adaptive', 'disable adaptive review')
     .option('--audit', 'experimental: audit every changed function one by one')
     .option(
       '--deepen',

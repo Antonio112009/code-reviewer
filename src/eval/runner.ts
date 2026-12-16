@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import pLimit from 'p-limit';
 import type { Config } from '../config/schema';
@@ -11,6 +12,15 @@ import { packageVersion } from '../util/paths';
 import { aggregateMetrics, caseMetrics, DEFAULT_TOLERANCE, erroredRun, isCounted, scoreRun } from './metrics';
 import { type CaseRepo, materializeCase } from './repo';
 import type { CaseResult, CaseRun, DefectResult, EvalCase, EvalResult, EvalSettings } from './types';
+
+// Exclude local case-file paths and display labels. Ordering has no effect on a comparison.
+export function corpusHash(cases: readonly EvalCase[]): string {
+  const hash = createHash('sha256');
+  for (const { id, source, expect } of [...cases].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))) {
+    hash.update(JSON.stringify([id, source, expect]));
+  }
+  return hash.digest('hex');
+}
 
 export class EvalRunError extends Error {}
 
@@ -253,6 +263,7 @@ export async function runEval(opts: EvalOptions): Promise<EvalResult> {
     status: aborted() ? 'interrupted' : 'completed',
     settings: {
       version: packageVersion(),
+      corpusHash: corpusHash(opts.cases),
       corpus: opts.corpus ?? [],
       ...(opts.filter?.length ? { filter: opts.filter } : {}),
       tolerance,
@@ -261,6 +272,7 @@ export async function runEval(opts: EvalOptions): Promise<EvalResult> {
       routing,
       fallbacks,
       depth: config.review.depth,
+      secondPass: config.review.deepen ? 'all' : config.review.adaptive ? 'adaptive' : 'off',
       selfCritique: config.review.selfCritique,
       minConfidence: config.review.minConfidence,
       minSeverity: config.review.minSeverity,

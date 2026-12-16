@@ -213,6 +213,7 @@ export const ReviewSettingsSchema = z.object({
    * price; on 30 real pull requests the union held a third more real defects than one pass. Off by default.
    */
   deepen: z.boolean(),
+  adaptive: z.boolean().optional(),
   /**
    * One more review call over the whole change at once, without tools and independent of the chunk reviews, asked
    * broadly for its defects; what it finds at a spot no chunk review reported goes to the critic with everything
@@ -544,6 +545,7 @@ export const DEFAULT_CONFIG: Config = {
     passes: ['general'],
     audit: false,
     deepen: false,
+    adaptive: false,
     sweep: true,
     batch: false,
     intent: false,

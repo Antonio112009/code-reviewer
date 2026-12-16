@@ -518,6 +518,7 @@ export interface ChunkRecord {
   skillsDropped?: string[];
   /** `review.audit`: changed functions listed in the prompt and how many the model recorded as audited. */
   audit?: { listed: number; audited: number };
+  adaptiveReasons?: string[];
   /** `review.deepen`: findings the second pass added (set when one ran). */
   deepened?: number;
   /** Provider/model that actually reviewed the chunk (after any fallback). */
@@ -598,6 +599,7 @@ export interface RunRecord {
     advisoryConfidence?: number;
     secondOpinion?: boolean;
     deepen?: boolean;
+    adaptive?: boolean;
     /** `review.sweep`: a call over the whole change for what the chunks missed. */
     sweep?: boolean;
     /** The chunking that was used (`auto` resolved to `file` or `smart`). */

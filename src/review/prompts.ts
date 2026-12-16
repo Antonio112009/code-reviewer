@@ -375,7 +375,7 @@ export function secondOpinionInstructions(
   return `${critiqueInstructions(mode, depth, dependencies)}
 
 ## Second opinion
-A first verifier kept these findings but was not sure; its verdict, confidence and reason are given as "firstVerdict". You decide. Take each finding on its own and try to refute it with code the first verifier did not read:
+A first verifier kept these findings. Recheck the failure path and its impact independently, especially when severity changed. Its verdict, confidence and reason are given as "firstVerdict". You decide. Take each finding on its own and try to refute it with code the first verifier did not read:
 - the implementation behind the call where the failure would surface — for an interface, callback or handler, find its implementations (find_symbol, grep) and read them — the wrapper or framework layer around it, and every caller (find_references);
 - whether the input or state the finding needs can occur: who produces the value, what validates it, what the platform, protocol or data source guarantees;
 - whether the behaviour is visible at all (what a user, caller or operator would observe), and whether this change introduced it or it was there before.
@@ -399,6 +399,16 @@ export function critiqueFindingIdentity(f: Finding) {
     ...(f.evidence ? { evidence: f.evidence } : {}),
     ...(f.suggestion ? { suggestion: f.suggestion } : {}),
     ...(f.replacement !== undefined ? { replacement: f.replacement } : {}),
+    ...(f.critique
+      ? {
+          firstVerdict: {
+            verdict: f.critique.verdict,
+            confidence: f.critique.confidence,
+            reason: f.critique.reason,
+            ...(f.critique.originalSeverity ? { reviewerSeverity: f.critique.originalSeverity } : {}),
+          },
+        }
+      : {}),
     ...(f.passes
       ? {
           reportedBy:
@@ -422,9 +432,6 @@ export function secondOpinionPrompt(findings: Finding[], excerpts: Map<string, s
   const items = findings.map((f) => ({
     id: f.id,
     ...critiqueFindingIdentity(f),
-    firstVerdict: f.critique
-      ? { verdict: f.critique.verdict, confidence: f.critique.confidence, reason: f.critique.reason }
-      : undefined,
   }));
   const code = findings
     .map((f) => excerpts.get(f.id))
