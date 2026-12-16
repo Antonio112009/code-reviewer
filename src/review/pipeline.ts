@@ -135,7 +135,7 @@ import {
   sweepInstructions,
   sweepPrompt,
 } from './prompts';
-import { atReportedSpot, SWEEP_SOURCE, sweepParts } from './sweep';
+import { atReportedSpot, independentSweepFinding, numericGuards, SWEEP_SOURCE, sweepParts } from './sweep';
 import { taskTimeoutMs } from './timeouts';
 import { requireFailurePath, validateFindings } from './validate';
 
@@ -1150,7 +1150,11 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
             const task: AgentTask = {
               kind: 'findings',
               label,
-              instructions: sweepInstructions(mode, depth),
+              instructions: sweepInstructions(
+                mode,
+                depth,
+                tiered && mode === 'diff' ? numericGuards(part, unitByPath) : [],
+              ),
               prompt: sweepPrompt({
                 target,
                 chunks: part,
@@ -1765,6 +1769,14 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
           findings: 0,
           duplicates: 0,
         };
+        const overlaps: Finding[] = [];
+        const collectSweep = (found: Finding[]) => {
+          record.findings += found.length;
+          for (const f of found) {
+            if (atReportedSpot(f, reportedSoFar)) overlaps.push(f);
+            else collected.push(f);
+          }
+        };
         for (const [index, { part, label, task, key }] of sweepPlan.entries()) {
           if (req.signal?.aborted || router.fatal) break;
           const files = new Set(part.flatMap((c) => c.files));
@@ -1788,10 +1800,7 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
               f.origin = 'llm';
               return f;
             });
-            const fresh = found.filter((f) => !atReportedSpot(f, reportedSoFar));
-            collected.push(...fresh);
-            record.findings += found.length;
-            record.duplicates += found.length - fresh.length;
+            collectSweep(found);
             continue;
           }
           try {
@@ -1834,11 +1843,7 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
               f.origin = 'llm';
               return f;
             });
-            // What a chunk review already reported at the same spot is the same defect, as a rule: not again.
-            const fresh = found.filter((f) => !atReportedSpot(f, reportedSoFar));
-            collected.push(...fresh);
-            record.findings += found.length;
-            record.duplicates += found.length - fresh.length;
+            collectSweep(found);
             if (key && !result.salvaged) {
               const used = sumUsage(spend.map((x) => x.usage));
               await cache!.set('review', key, {
@@ -1870,6 +1875,19 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
           } finally {
             charge('sweep', spend);
           }
+        }
+        const independent =
+          tiered && overlaps.length
+            ? independentSweepFinding(
+                overlaps,
+                collected.filter((f) => f.origin === 'llm'),
+              )
+            : undefined;
+        record.duplicates = overlaps.length;
+        if (independent) {
+          collected.push(independent);
+          record.duplicates--;
+          record.retainedOverlap = true;
         }
         run.sweep = record;
         await persist();

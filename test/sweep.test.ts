@@ -5,8 +5,15 @@ import { ProviderRegistry } from '../src/providers/registry';
 import type { AgentResult, AgentTask, Provider } from '../src/providers/types';
 import { stagesLabel } from '../src/report/common';
 import { runReview } from '../src/review/pipeline';
-import { atReportedSpot, SWEEP_SOURCE, sweepParts } from '../src/review/sweep';
-import type { Chunk, Finding, ReportedFinding } from '../src/types';
+import { sweepInstructions } from '../src/review/prompts';
+import {
+  atReportedSpot,
+  independentSweepFinding,
+  numericGuards,
+  SWEEP_SOURCE,
+  sweepParts,
+} from '../src/review/sweep';
+import type { Chunk, Finding, ReportedFinding, ReviewUnit } from '../src/types';
 import { silentLogger } from '../src/util/logger';
 import { makeRepo, type TempRepo, testConfig } from './helpers';
 
@@ -158,6 +165,32 @@ describe('sweep over the whole change (review.sweep)', () => {
     expect(rejected?.source.chunkIds).toEqual([SWEEP_SOURCE]);
   });
 
+  it('retains and verifies at most one independent overlapping defect only in tiered mode, including on cache hits', async () => {
+    const more = [
+      extra({ file: 'src/a.ts', category: 'performance', title: 'Expensive calculation', confidence: 0.55 }),
+      extra({ file: 'src/a.ts', category: 'resource-leak', title: 'Connection left open', confidence: 0.85 }),
+    ];
+    const provider = new SweepProvider(more);
+    const configure = (c: Config) => {
+      sweepOn(c);
+      c.review.selfCritique = true;
+      c.review.secondOpinion = true;
+      c.review.tieredCritique = true;
+      c.cache.enabled = true;
+    };
+    const normal = await review(provider, sweepOn);
+    expect(normal.sweep?.duplicates).toBe(3);
+    for (const cached of [false, true]) {
+      const result = await review(provider, configure);
+      expect(result.sweep).toMatchObject({ retainedOverlap: true, duplicates: 2, findings: 3 });
+      expect(result.sweep?.cached ?? 0).toBe(Number(cached));
+      expect(result.findings).toHaveLength(2);
+      expect(result.findings.find((f) => f.title === 'Connection left open')?.critique?.verdict).toBe(
+        'confirmed',
+      );
+    }
+  });
+
   it('leaves the chunk reviews standing when it fails', async () => {
     const run = await review(new SweepProvider(new Error('agent crashed')), sweepOn);
     expect(run.status).toBe('completed');
@@ -266,5 +299,85 @@ describe('sweep parts', () => {
     expect(atReportedSpot(f('a.ts', 5, 8), reported)).toBe(true);
     expect(atReportedSpot(f('a.ts', 15, 20), reported)).toBe(false);
     expect(atReportedSpot(f('b.ts', 10, 12), reported)).toBe(false);
+  });
+});
+
+describe('tiered sweep selection', () => {
+  const candidate = (over: Partial<ReportedFinding>) => extra(over) as Finding;
+  it('keeps a nearby note from hiding a defect and ignores unsupported claims', () => {
+    const note = candidate({ category: 'maintainability' });
+    const bug = candidate({ confidence: 0.4 });
+    expect(independentSweepFinding([bug], [note])).toBe(bug);
+    expect(
+      independentSweepFinding(
+        [note, candidate({ failurePath: ' ' }), candidate({ severity: 'info' })],
+        [note],
+      ),
+    ).toBeUndefined();
+  });
+
+  it('rejects reworded duplicates and distinguishes independent critical failure paths', () => {
+    const original = candidate({
+      title: 'Dropped writes',
+      failurePath: 'Database connection lost during commit',
+    });
+    const same = candidate({
+      title: 'Failed update',
+      category: 'error-handling',
+      failurePath: original.failurePath,
+    });
+    const distinct = candidate({
+      title: 'Wrong tenant records deleted',
+      category: 'data-loss',
+      severity: 'critical',
+      confidence: 0.91,
+      failurePath: 'Empty tenant filter removes every customer row',
+    });
+    expect(independentSweepFinding([same], [original])).toBeUndefined();
+    expect(independentSweepFinding([distinct], [original])).toBe(distinct);
+    expect(
+      independentSweepFinding([distinct], [{ ...original, failurePath: distinct.failurePath }]),
+    ).toBeUndefined();
+  });
+
+  it('retains a zero-value bug inside a wider error-handling finding', () => {
+    const original = candidate({
+      startLine: 10,
+      endLine: 19,
+      category: 'error-handling',
+      title: 'Bad input silently ignored',
+      failurePath: 'invalid value causes exception when parsing user input',
+    });
+    const zero = candidate({
+      startLine: 14,
+      endLine: 16,
+      title: 'Numeric zero is discarded',
+      confidence: 0.4,
+      failurePath: 'zero value skips parsing and leaves stale output',
+    });
+    expect(independentSweepFinding([zero], [original])).toBe(zero);
+    expect(independentSweepFinding([zero], [{ ...original, category: 'bug' }])).toBeUndefined();
+  });
+
+  it('anchors only changed truth tests guarding numeric conversion in the same branch', () => {
+    const lines = [
+      'if rate:',
+      '    try:',
+      '        parsed = float(rate)',
+      'if limit:',
+      '    parsed = int(other)',
+      'if price:',
+      '    pass',
+      'parsed = Decimal(price)',
+      'if amount is not None:',
+      '    parsed = int(amount)',
+      'if units:',
+      '    parsed = int(units)',
+    ].map((text, i) => ({ text, newLine: i + 1, type: i === 10 ? 'ctx' : 'add' }));
+    const unit = { hunks: [{ lines }] } as ReviewUnit;
+    const anchors = numericGuards([{ files: ['main.py'] } as Chunk], new Map([['main.py', unit]]));
+    expect(anchors).toEqual([1]);
+    expect(sweepInstructions('diff', 'full', anchors)).toContain('line(s) 1');
+    expect(sweepInstructions('files', 'full', anchors)).toEqual(sweepInstructions('files'));
   });
 });

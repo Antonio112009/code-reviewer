@@ -392,7 +392,11 @@ The review goes through a change chunk by chunk, with tools. Given the whole dif
 finds known bugs that the chunk reviews never report: on Martian's benchmark, of the 36 known bugs only the
 model found, the reviewer had never reported 32. So at full depth, after the chunk reviews one more call reads
 the whole change at once, without tools, and lists its defects (the sweep, `review.sweep`). What it finds where no chunk review reported
-anything goes to the critic like every other finding; what it finds at the same spot is dropped as a duplicate.
+anything goes to the critic like every other finding. Nearby findings are normally dropped as duplicates.
+With tiered verification (`--hybrid-economy`), at most one nearby defect with a distinct failure path
+can continue to verification per review. The same sweep checks changed Python conditions that might
+drop a valid zero before numeric conversion. This adds no sweep calls. Verification cost can vary
+with the findings retained.
 
 | [Martian's Code Review Bench](BENCHMARKS.md#real-bugs-martian-code-review-bench), 50 real PRs, two runs | Precision | Recall | F1 |
 |---|---|---|---|

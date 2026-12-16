@@ -459,7 +459,15 @@ export function secondOpinionPrompt(findings: Finding[], excerpts: Map<string, s
  * asked broadly for its defects, as one would ask the model directly (measured: given the whole diff in one call,
  * the model finds known bugs the agentic per-chunk review never reports). Everything new goes to the critic.
  */
-export function sweepInstructions(mode: RunTarget['kind'], depth: ReviewDepth = 'full'): string {
+export function sweepInstructions(
+  mode: RunTarget['kind'],
+  depth: ReviewDepth = 'full',
+  guards: readonly number[] = [],
+): string {
+  const numeric =
+    mode === 'diff' && guards.length
+      ? `\n\nCheck the changed Python truth tests near line(s) ${guards.join(', ')} guarding numeric conversion. Trace numeric 0, the string "0" and None separately. If zero is valid, does the guard silently drop it or leave an old value? Report only a concrete discrepancy with its failurePath.`
+      : '';
   const scope =
     mode === 'diff'
       ? 'Report what the change introduces or exposes (lines marked "+", removed code, or code whose behaviour the change affects), not pre-existing problems in untouched code.'
@@ -470,7 +478,7 @@ export function sweepInstructions(mode: RunTarget['kind'], depth: ReviewDepth = 
       : 'Report its bugs, security problems and other real defects: wrong logic or results, crashes, data loss, races, leaks, broken error handling, misuse of an API or a contract, costly performance problems.';
   return `You are an expert software engineer reviewing a change. You see the whole change at once.
 
-${what} ${scope}
+${what} ${scope}${numeric}
 
 For each defect give the file, the line range in the new version of the file (the number column shown in the code blocks), a one-line title, a short description of what goes wrong and when, a severity (critical = exploitable vulnerability, data loss or a crash on a main path; major = wrong behaviour likely in production; minor = an edge case or limited impact; info = a risky pattern worth a look) and a confidence from 0 to 1. One defect per finding. An independent verifier checks every finding against the code, so report each plausible defect, not only the ones you are sure of. Do not report style, naming, formatting, missing comments, tests or docs, or refactoring ideas.
 

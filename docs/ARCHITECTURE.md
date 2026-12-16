@@ -282,8 +282,12 @@ With `review.sweep`, after the chunk reviews `runReview` makes one more review c
 `sweepParts` (`review/sweep.ts`) groups the code of every chunk, each once, up to the prompt room, so most
 changes take one call. `sweepInstructions` / `sweepPrompt` show the whole change without read tools and ask
 broadly for its defects, telling nothing about the chunk reviews. A finding at the spot of one a chunk review
-reported (`atReportedSpot`: same file, lines overlapping give or take two) is dropped as the same defect; the
-rest join the collected findings with `source.chunkIds = ["sweep"]` and go through validation, dedupe and the
+reported (`atReportedSpot`, same file within two lines) is normally dropped. In tiered mode,
+`independentSweepFinding` can retain one candidate across all parts, including cached parts.
+It compares the category, span, title and failure path. Maintainability notes alone cannot rule out a defect.
+`run.sweep.retainedOverlap` marks selection before validation. For Python diffs, up to three changed
+truth tests guarding numeric conversions supply line numbers to the sweep instructions per part.
+These instructions participate in the existing sweep cache key. Surviving findings join the collected findings with `source.chunkIds = ["sweep"]` and go through validation, dedupe and the
 critic. A failed sweep leaves the chunk reviews standing. `run.sweep` records the calls, failures, findings and
 duplicates. A sweep answer is cached by its whole prompt and route (no read tools, so nothing else can change
 it): the same change reviewed again — a re-run, a CI retry — reuses it, and `run.sweep.cached` counts those

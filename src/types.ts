@@ -638,6 +638,8 @@ export interface RunRecord {
     failed: number;
     findings: number;
     duplicates: number;
+    /** One nearby sweep finding survived the location filter for independent verification. */
+    retainedOverlap?: true;
     cached?: number;
     /** Parts answered through a batch interface (`review.batch`). */
     batched?: number;
