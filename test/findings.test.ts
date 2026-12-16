@@ -129,6 +129,27 @@ describe('dedupeFindings', () => {
     expect(unique[0]!.confidence).toBe(0.9);
     expect(unique[0]!.source.chunkIds.sort()).toEqual(['c001', 'c002']);
   });
+  it('merges reworded notes on nearly identical spans without losing a real defect', () => {
+    const note = finding({
+      category: 'maintainability',
+      title: 'Duplicated retryCount update in else branch and catch block',
+      startLine: 178,
+      endLine: 187,
+    });
+    const other = finding({
+      category: 'maintainability',
+      title: 'Retry-increment update block is duplicated',
+      startLine: 179,
+      endLine: 186,
+    });
+    const defect = finding({ ...note, category: 'bug', confidence: 0.5 });
+    expect(dedupeFindings([note, other, defect]).unique.map((f) => f.category)).toEqual([
+      'maintainability',
+      'bug',
+    ]);
+    expect(dedupeFindings([note, { ...other, startLine: 190, endLine: 195 }]).merged).toBe(0);
+  });
+
   it('keeps different bugs on adjacent lines', () => {
     const { unique } = dedupeFindings([
       finding({}),

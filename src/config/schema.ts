@@ -213,6 +213,7 @@ export const ReviewSettingsSchema = z.object({
    * price; on 30 real pull requests the union held a third more real defects than one pass. Off by default.
    */
   deepen: z.boolean(),
+  adaptive: z.boolean().optional(),
   /**
    * One more review call over the whole change at once, without tools and independent of the chunk reviews, asked
    * broadly for its defects; what it finds at a spot no chunk review reported goes to the critic with everything
@@ -242,6 +243,10 @@ export const ReviewSettingsSchema = z.object({
    * AACR-Bench ctx30 for 10% more cost), off at `essential`.
    */
   secondOpinion: z.boolean(),
+  /** Independently check up to two first-pass rejections when second opinions are enabled. */
+  recheckRejections: z.boolean().optional(),
+  /** Review role verifies first, critique role resolves serious and disputed findings. */
+  tieredCritique: z.boolean().optional(),
   /**
    * Maintainability notes: the reviewer also lists what the change makes harder to maintain (a misleading name,
    * a comment or message that contradicts the code, duplication, dead code, an unexplained value, inconsistency
@@ -544,6 +549,7 @@ export const DEFAULT_CONFIG: Config = {
     passes: ['general'],
     audit: false,
     deepen: false,
+    adaptive: false,
     sweep: true,
     batch: false,
     intent: false,

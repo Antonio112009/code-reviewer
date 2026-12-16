@@ -10,6 +10,19 @@ agreement with what human and LLM reviewers wrote (mostly maintainability, see `
 set answers the question we care about most: how many of the known bugs in a change does the review find,
 and how much else does it report.
 
+## Comparing matched runs
+
+Use `python3 evals/martian/paired.py baseline.json hybrid.json` with two judging files or the run
+specifications accepted by `report.py`. It counts shared, gained and lost golden comments per PR,
+including cases where recall stayed flat but the reviewer caught different defects. Both inputs must
+cover the same PRs and labels with matching judge settings and no skipped or failed judgings.
+The default profile is `core`. Use `--profile all` for the entire reference set.
+
+For a Haiku baseline pass `--provider anthropic --model claude-haiku-5-5 --critique-model claude-haiku-5-5
+--sweep-model claude-haiku-5-5` after the runner's `--` separator. For the other run pass `--hybrid`.
+Use the same depth and second-pass settings for both. Independent reviews can produce different
+candidates even on the same commit, so repeat runs before changing defaults.
+
 ## Running
 
 Requires a built `dist/`, `git`, `python3` and a logged-in Claude Code (`claude -p` is the judge). About

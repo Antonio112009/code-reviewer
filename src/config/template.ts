@@ -214,6 +214,18 @@ const SECTIONS: ReadonlyArray<readonly [SectionKey, SectionDoc]> = [
           doc: 'Experimental: audit every changed function one by one (listed in the prompt) instead of stopping at the first defect of a function.',
           example: D.review.audit,
         },
+        tieredCritique: {
+          doc: 'Experimental. The review model verifies findings and notes first. The critique model checks serious findings and second opinions. Requires self-critique and second opinions.',
+          example: false,
+        },
+        recheckRejections: {
+          doc: 'Experimental independent check of up to two rejected findings. Requires self-critique and second opinions.',
+          example: false,
+        },
+        adaptive: {
+          doc: 'Experimental: run a second pass for high-risk changes and recheck major severity downgrades when second opinions are enabled.',
+          example: false,
+        },
         deepen: {
           doc: 'An independent second review pass over every chunk at high reasoning; what either pass found goes to the critic (about twice the price).',
           example: D.review.deepen,

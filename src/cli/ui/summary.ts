@@ -6,6 +6,7 @@ import {
   coverageLabel,
   coverageStatus,
   deepenAdviceText,
+  escalationLabel,
   failureAdvice,
   fallbackLabel,
   formatDuration,
@@ -302,7 +303,9 @@ export function renderSummary(run: RunRecord, ctx: SummaryContext): string {
     ].filter(Boolean),
   );
   const cost = costLabel(run);
+  const escalations = escalationLabel(run);
   if (cost) out.push(section(theme, 'Cost', clean(cost), width));
+  if (escalations) out.push(section(theme, 'Escalations', clean(escalations), width));
   const cached = cacheLabel(run);
   if (cached && run.cache && run.cache.hits + run.cache.critiqueHits > 0) {
     out.push(section(theme, 'Cache', clean(cached), width));

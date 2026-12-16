@@ -1,0 +1,14 @@
+title: A refund is recorded twice
+base:
+  src/refund.ts: |
+    export function refund(amount: number) {
+      return amount;
+    }
+head:
+  src/refund.ts: |
+    export function refund(amount: number) {
+      return amount * 2; // BUG(major): duplicate refund
+    }
+expect:
+  - file: src/refund.ts
+    lines: 2

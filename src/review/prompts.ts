@@ -375,22 +375,36 @@ export function secondOpinionInstructions(
   return `${critiqueInstructions(mode, depth, dependencies)}
 
 ## Second opinion
-A first verifier kept these findings but was not sure; its verdict, confidence and reason are given as "firstVerdict". You decide. Take each finding on its own and try to refute it with code the first verifier did not read:
+A first verifier kept these findings. Recheck the failure path and its impact independently, especially when severity changed. Its verdict, confidence and reason are given as "firstVerdict". You decide. Take each finding on its own and try to refute it with code the first verifier did not read:
 - the implementation behind the call where the failure would surface — for an interface, callback or handler, find its implementations (find_symbol, grep) and read them — the wrapper or framework layer around it, and every caller (find_references);
 - whether the input or state the finding needs can occur: who produces the value, what validates it, what the platform, protocol or data source guarantees;
 - whether the behaviour is visible at all (what a user, caller or operator would observe), and whether this change introduced it or it was there before.
 If what you read refutes the finding, reject it and name that code. If the failure path still holds after you looked, confirm it with your own confidence: it replaces the first verifier's, so raise it when you traced the path and lower it when a step rests on an assumption. "uncertain" is only for a deciding fact that is outside the repository.`;
 }
 
+/** Independent review of a disputed report. Do not anchor the verifier on the prior decision. */
+export function rejectionInstructions(
+  mode: RunTarget['kind'],
+  depth: ReviewDepth = 'full',
+  dependencies?: readonly DependencyRoot[],
+): string {
+  return `${critiqueInstructions(mode, depth, dependencies)}
+
+## Independent verification
+Trace the changed behaviour to an observable failure. For return values, inspect the declaration, interface documentation, overrides and callers. Check what values are actually promised, including missing values and nullability. An intentional change or a tolerant caller alone does not establish that the public contract permits it.
+${mode === 'diff' ? 'Compare the old and new behaviour using the patch excerpt. Reject a failure already reachable before this change unless the patch makes it worse. If the evidence cannot establish a regression, do not confirm it.' : ''}
+Confirm only with concrete evidence of a reachable defect${mode === 'diff' ? ' introduced by the change' : ''}. Cite the decisive declaration or caller and explain the consequence in your reason. Reject speculation and mere inconsistency between siblings.`;
+}
+
 /** A finding as the critic sees it (without its id): also the critique cache key material. */
-export function critiqueFindingIdentity(f: Finding) {
+export function critiqueFindingIdentity(f: Finding, independent = false) {
   return {
     title: f.title,
     file: f.file,
     lines: `${f.startLine}-${f.endLine}`,
     severity: f.severity,
     category: f.category,
-    confidence: f.confidence,
+    ...(!independent ? { confidence: f.confidence } : {}),
     description: f.description,
     ...(f.failurePath ? { failurePath: f.failurePath } : {}),
     ...(f.origin === 'static'
@@ -399,6 +413,16 @@ export function critiqueFindingIdentity(f: Finding) {
     ...(f.evidence ? { evidence: f.evidence } : {}),
     ...(f.suggestion ? { suggestion: f.suggestion } : {}),
     ...(f.replacement !== undefined ? { replacement: f.replacement } : {}),
+    ...(f.critique
+      ? {
+          firstVerdict: {
+            verdict: f.critique.verdict,
+            confidence: f.critique.confidence,
+            reason: f.critique.reason,
+            ...(f.critique.originalSeverity ? { reviewerSeverity: f.critique.originalSeverity } : {}),
+          },
+        }
+      : {}),
     ...(f.passes
       ? {
           reportedBy:
@@ -408,8 +432,12 @@ export function critiqueFindingIdentity(f: Finding) {
   };
 }
 
-export function critiquePrompt(findings: Finding[], excerpts: Map<string, string>): string {
-  const items = findings.map((f) => ({ id: f.id, ...critiqueFindingIdentity(f) }));
+export function critiquePrompt(
+  findings: Finding[],
+  excerpts: Map<string, string>,
+  independent?: ReadonlySet<string>,
+): string {
+  const items = findings.map((f) => ({ id: f.id, ...critiqueFindingIdentity(f, independent?.has(f.id)) }));
   const code = findings
     .map((f) => excerpts.get(f.id))
     .filter(Boolean)
@@ -422,9 +450,6 @@ export function secondOpinionPrompt(findings: Finding[], excerpts: Map<string, s
   const items = findings.map((f) => ({
     id: f.id,
     ...critiqueFindingIdentity(f),
-    firstVerdict: f.critique
-      ? { verdict: f.critique.verdict, confidence: f.critique.confidence, reason: f.critique.reason }
-      : undefined,
   }));
   const code = findings
     .map((f) => excerpts.get(f.id))
@@ -438,7 +463,15 @@ export function secondOpinionPrompt(findings: Finding[], excerpts: Map<string, s
  * asked broadly for its defects, as one would ask the model directly (measured: given the whole diff in one call,
  * the model finds known bugs the agentic per-chunk review never reports). Everything new goes to the critic.
  */
-export function sweepInstructions(mode: RunTarget['kind'], depth: ReviewDepth = 'full'): string {
+export function sweepInstructions(
+  mode: RunTarget['kind'],
+  depth: ReviewDepth = 'full',
+  guards: readonly number[] = [],
+): string {
+  const numeric =
+    mode === 'diff' && guards.length
+      ? `\n\nCheck the changed Python truth tests near line(s) ${guards.join(', ')} guarding numeric conversion. Trace numeric 0, the string "0" and None separately. If zero is valid, does the guard silently drop it or leave an old value? Report only a concrete discrepancy with its failurePath.`
+      : '';
   const scope =
     mode === 'diff'
       ? 'Report what the change introduces or exposes (lines marked "+", removed code, or code whose behaviour the change affects), not pre-existing problems in untouched code.'
@@ -449,7 +482,7 @@ export function sweepInstructions(mode: RunTarget['kind'], depth: ReviewDepth = 
       : 'Report its bugs, security problems and other real defects: wrong logic or results, crashes, data loss, races, leaks, broken error handling, misuse of an API or a contract, costly performance problems.';
   return `You are an expert software engineer reviewing a change. You see the whole change at once.
 
-${what} ${scope}
+${what} ${scope}${numeric}
 
 For each defect give the file, the line range in the new version of the file (the number column shown in the code blocks), a one-line title, a short description of what goes wrong and when, a severity (critical = exploitable vulnerability, data loss or a crash on a main path; major = wrong behaviour likely in production; minor = an edge case or limited impact; info = a risky pattern worth a look) and a confidence from 0 to 1. One defect per finding. An independent verifier checks every finding against the code, so report each plausible defect, not only the ones you are sure of. Do not report style, naming, formatting, missing comments, tests or docs, or refactoring ideas.
 
@@ -462,6 +495,7 @@ Output: call the \`submit_findings\` tool with every finding (an empty list if y
 export function sweepPrompt(opts: {
   target: RunTarget;
   chunks: readonly Chunk[];
+  checks?: readonly string[];
   /** This part and how many there are, when the change is read in several. */
   part?: { index: number; total: number };
   /** What the change is meant to do (`renderIntent`). */
@@ -483,6 +517,9 @@ In "__new code__" blocks, lines marked "+" were added or modified by the change;
     '## Code',
     opts.chunks.map((c) => chunkTextFor(c, 'review')).join('\n'),
     '',
+    ...(opts.checks?.length
+      ? ['## Checks to verify against the change (not findings)', ...opts.checks, '']
+      : []),
     'Review the whole change above and submit its defects.',
   ].join('\n');
 }

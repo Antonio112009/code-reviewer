@@ -30,6 +30,10 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint
       - run: npm run build
+      - name: Check scoring and adaptive review on fixed offline cases
+        run: |
+          node dist/cli.js eval ci/quality --provider mock --full --min-recall 1 --min-precision 1
+          node dist/cli.js eval ci/quality --provider mock --full --adaptive --compare latest --max-recall-drop 0 --max-precision-drop 0
       - run: npm pack --dry-run
 
   test:

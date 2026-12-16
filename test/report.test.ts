@@ -228,6 +228,28 @@ describe('report/common', () => {
 });
 
 describe('markdown report', () => {
+  it('shows both verifier reasons and a severity change', () => {
+    const md = renderMarkdown(
+      makeRun({
+        findings: [
+          finding({
+            severity: 'minor',
+            critique: {
+              originalSeverity: 'major',
+              originalConfidence: 0.9,
+              verdict: 'confirmed',
+              confidence: 0.8,
+              reason: 'Limited impact',
+              firstOpinion: { verdict: 'confirmed', confidence: 0.65, reason: 'Uncommon input' },
+            },
+          }),
+        ],
+      }),
+    );
+    expect(md).toContain('major → minor');
+    expect(md).toContain('Uncommon input');
+    expect(md).toContain('Limited impact');
+  });
   it('keeps the finding heading format and adds the new sections', () => {
     const md = renderMarkdown(makeRun());
     expect(md).toContain('### 1. [CRITICAL] SQL built from request body');

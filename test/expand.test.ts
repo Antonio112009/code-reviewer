@@ -241,6 +241,29 @@ describe('expandChunks', () => {
     };
   };
 
+  it('prioritizes changed contracts across files before spending the symbol budget', async () => {
+    const edits = Array.from({ length: 9 }, (_, i) =>
+      unit(`src/m${i}.ts`, `function work${i}() {\n  return 1;\n}`, [
+        ['ctx', `function work${i}() {`],
+        ['add', '  return 1;'],
+        ['ctx', '}'],
+      ]),
+    );
+    const units = [...edits, lib];
+    const chunk = chunkOf(units.map((u) => u.path));
+    await expandChunks([chunk], units, source(), {
+      level: 'map',
+      changed: new Set(chunk.files),
+      maxTokens: () => 0,
+    });
+    expect(chunk.declarations).toHaveLength(8);
+    expect(chunk.impact?.[0]).toMatchObject({
+      name: 'total',
+      kind: 'signature',
+      sites: [{ path: 'src/report.ts' }],
+    });
+  });
+
   it('adds the unchanged users of a changed declaration, with why', async () => {
     const chunk = chunkOf(['src/lib.ts']);
     const stats = await expandChunks([chunk], [lib], source(), {
@@ -380,6 +403,24 @@ describe('runReview with review.expand', () => {
     repo.git('checkout', '-q', 'main');
   });
   afterAll(() => repo.cleanup());
+
+  it('plans and runs an adaptive second pass for a changed contract with an unchanged caller', async () => {
+    const outcome = await runReview({
+      command: 'review',
+      cwd: repo.root,
+      base: 'main',
+      head: 'feature',
+      config: testConfig((c) => {
+        c.review.adaptive = true;
+      }),
+      logger: silentLogger,
+    });
+    expect(outcome.plan.chunks[0]?.adaptiveReasons).toContain('changed contract with consumers');
+    expect(outcome.run?.chunks[0]).toMatchObject({
+      adaptiveReasons: outcome.plan.chunks[0]?.adaptiveReasons,
+      deepened: 0,
+    });
+  });
 
   it('shows the unchanged caller to the reviewer', async () => {
     const outcome = await runReview({

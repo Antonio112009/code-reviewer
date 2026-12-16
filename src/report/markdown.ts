@@ -7,6 +7,7 @@ import {
   coverageRows,
   deepenAdviceText,
   depthLabel,
+  escalationLabel,
   failureAdvice,
   fallbackLabel,
   formatDuration,
@@ -140,6 +141,10 @@ function renderFinding(f: Finding, n: number): string {
       fence(f.replacement),
     );
   }
+  if (f.critique?.originalSeverity && f.critique.originalSeverity !== f.severity)
+    lines.push('', `> **Severity:** ${f.critique.originalSeverity} → ${f.severity}`);
+  if (f.critique?.firstOpinion)
+    lines.push('', `> **First opinion:** ${mdLine(f.critique.firstOpinion.reason)}`);
   if (f.critique?.reason) lines.push('', `> **Critic:** ${mdLine(f.critique.reason)}`);
   if (f.critique?.originalTitle)
     lines.push(`> Title corrected by the critic; the reviewer wrote: ${mdLine(f.critique.originalTitle)}`);
@@ -311,7 +316,9 @@ export function renderMarkdown(run: RunRecord): string {
   out.push(`| Duration | ${formatDuration(run.durationMs)} |`);
   out.push(`| Tokens | ${cell(tokensLabel(run))} |`);
   const cost = costLabel(run);
+  const escalations = escalationLabel(run);
   if (cost) out.push(`| Cost | ${cell(cost)} |`);
+  if (escalations) out.push(`| Escalations | ${cell(escalations)} |`);
   const cached = cacheLabel(run);
   if (cached) out.push(`| Cache | ${cell(cached)} |`);
   const failed = run.chunks.filter((c) => c.status === 'failed');

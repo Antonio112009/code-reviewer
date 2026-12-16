@@ -7,6 +7,7 @@ import {
   coverageLabel,
   coverageRows,
   depthLabel,
+  escalationLabel,
   failureAdvice,
   fallbackLabel,
   formatDuration,
@@ -130,6 +131,8 @@ function card(f, rejected, worth, note) {
     f.replacement !== undefined ? el('div', { class: 'desc' }, el('strong', {}, 'Suggested change'), ' (lines ' + f.startLine + '–' + f.endLine + ', ' + (f.replacementOk ? 'checked by the critic' : 'not checked') + ')') : null,
     f.replacement !== undefined ? el('pre', {}, f.replacement) : null,
     f.suggestion ? el('div', {}, el('b', {}, 'Suggestion: '), f.suggestion) : null,
+    f.critique?.originalSeverity && f.critique.originalSeverity !== f.severity ? el('div', { class: 'critic' }, 'Severity: ' + f.critique.originalSeverity + ' → ' + f.severity) : null,
+    f.critique?.firstOpinion ? el('div', { class: 'critic' }, 'First opinion: ' + f.critique.firstOpinion.reason) : null,
     f.critique && f.critique.reason ? el('div', { class: 'critic' }, 'Critic: ' + f.critique.reason) : null);
 }
 function render() {
@@ -304,6 +307,7 @@ export function renderHtml(run: RunRecord): string {
   const failedChunks = run.chunks.filter((c) => c.status === 'failed');
   const failed = failedChunks.length;
   const cost = costLabel(run);
+  const escalations = escalationLabel(run);
   const meta: Array<[string, string]> = [
     ['Status', run.status],
     ['Created', run.createdAt],
@@ -314,6 +318,7 @@ export function renderHtml(run: RunRecord): string {
     ['Duration', formatDuration(run.durationMs)],
     ['Tokens', tokensLabel(run)],
     ...(cost ? ([['Cost', cost]] as Array<[string, string]>) : []),
+    ...(escalations ? ([['Escalations', escalations]] as Array<[string, string]>) : []),
     ...(cacheLabel(run) ? ([['Cache', cacheLabel(run)!]] as Array<[string, string]>) : []),
     ['Chunks', `${run.chunks.length}${failed ? ` (${failed} failed)` : ''}`],
     ['Depth', depthLabel(run)],

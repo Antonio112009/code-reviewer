@@ -32,6 +32,7 @@ export const PHASES = [
 export type PhaseId = (typeof PHASES)[number];
 
 export interface PlannedChunk {
+  adaptiveReasons?: string[];
   id: string;
   files: string[];
   contextFiles: string[];
@@ -63,6 +64,7 @@ export interface ReviewPlan {
   chunks: PlannedChunk[];
   totalTokens: number;
   projectRules: string[];
+  tieredCritique?: boolean;
   routing: Partial<Record<Role, RoleRouting>>;
   stack?: StackProfile;
   analyzers?: AnalyzerRun[];

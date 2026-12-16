@@ -1,0 +1,10 @@
+title: A loop reads one element past the end
+base:
+  src/list.ts: |
+    export const last = (xs: number[]) => xs.at(-1);
+head:
+  src/list.ts: |
+    export const last = (xs: number[]) => xs[xs.length]; // BUG(major): reads outside the list
+expect:
+  - file: src/list.ts
+    lines: 1

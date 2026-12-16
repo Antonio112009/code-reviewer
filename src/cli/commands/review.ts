@@ -26,6 +26,9 @@ import { addPublishTargetOptions, type PublishCliFlags, postRun } from './publis
 export interface ReviewFlags {
   depth?: string;
   essential?: boolean;
+  quick?: boolean;
+  hybrid?: boolean;
+  hybridEconomy?: boolean;
   full?: boolean;
   minSeverity?: string;
   base?: string;
@@ -72,12 +75,14 @@ export interface ReviewFlags {
   passes?: string;
   audit?: boolean;
   deepen?: boolean;
+  adaptive?: boolean;
   sweep?: boolean;
   batch?: boolean;
   /** `--intent` / `--no-intent`: the change's description and commit messages in the prompts (`review.intent`). */
   intent?: boolean;
   /** `--description-file <path>`: the pull request's title and description. */
   descriptionFile?: string;
+  recheckRejections?: boolean;
   secondOpinion?: boolean;
   /** `--notes` / `--no-notes`: maintainability notes (`review.notes`). */
   notes?: boolean;
@@ -118,9 +123,12 @@ export function parseNumber(
 /** Translates non-role CLI flags into the highest-priority config layer. */
 export function flagsToOverrides(f: ReviewFlags): PartialConfig {
   const review: NonNullable<PartialConfig['review']> = {};
+  if (f.quick && (f.full || (f.depth && f.depth !== 'essential')))
+    throw new Error('--quick requires essential depth.');
   if (f.essential && f.full) throw new Error('Use either --essential or --full, not both.');
   const depth =
-    parseEnum(f.depth, REVIEW_DEPTHS, '--depth') ?? (f.essential ? 'essential' : f.full ? 'full' : undefined);
+    parseEnum(f.depth, REVIEW_DEPTHS, '--depth') ??
+    (f.essential || f.quick ? 'essential' : f.full ? 'full' : undefined);
   if (depth) review.depth = depth;
   const minSeverity = parseEnum(f.minSeverity, SEVERITIES, '--min-severity');
   if (minSeverity) review.minSeverity = minSeverity;
@@ -163,6 +171,40 @@ export function flagsToOverrides(f: ReviewFlags): PartialConfig {
  * Switching the provider resets the model, since model ids are provider-specific.
  */
 export function applyRoleFlags(config: Config, f: ReviewFlags): void {
+  if (f.hybrid && f.hybridEconomy) throw new Error('Choose either --hybrid or --hybrid-economy.');
+  if (f.hybrid || f.hybridEconomy) {
+    const preset = f.hybridEconomy ? '--hybrid-economy' : '--hybrid';
+    if (f.hybridEconomy && f.secondOpinion === false)
+      throw new Error('--hybrid-economy requires --second-opinion.');
+    if (
+      f.model ||
+      f.critiqueModel ||
+      f.sweepModel ||
+      [f.provider, f.critiqueProvider, f.sweepProvider].some((p) => p !== undefined && p !== 'anthropic') ||
+      f.selfCritique === false
+    ) {
+      throw new Error(`${preset} requires Anthropic and self-critique. Omit explicit model flags.`);
+    }
+    if (config.providers.anthropic?.type !== 'anthropic')
+      throw new Error(`${preset} requires the Anthropic API provider.`);
+    const model = 'claude-haiku-5-5';
+    f = {
+      ...f,
+      provider: 'anthropic',
+      model,
+      critiqueProvider: 'anthropic',
+      critiqueModel: 'claude-sonnet-5-5',
+      sweepProvider: 'anthropic',
+      sweepModel: model,
+    };
+    config.review.selfCritique = true;
+    config.review.tieredCritique = !!f.hybridEconomy;
+    if (f.hybridEconomy) {
+      config.review.secondOpinion = true;
+      config.review.recheckRejections = f.recheckRejections ?? true;
+    }
+    config.models.onUnavailable = 'fail';
+  }
   const reasoning = parseEnum(f.reasoning, REASONING_LEVELS, '--reasoning');
   const critiqueReasoning = parseEnum(f.critiqueReasoning, REASONING_LEVELS, '--critique-reasoning');
   const review = config.roles.review ?? { provider: f.provider ?? 'claude' };
@@ -209,6 +251,8 @@ async function interactiveDefaults(
 ): Promise<void> {
   if (
     flags.yes ||
+    flags.hybrid ||
+    flags.hybridEconomy ||
     flags.provider ||
     hasConfig ||
     flags.dryRun ||
@@ -265,11 +309,22 @@ export function applyRunFlags(config: Config, f: ReviewFlags): void {
     config.review.passes = passes.map((p) => parseEnum(p, REVIEW_PASSES, '--passes')!);
   }
   if (f.audit) config.review.audit = true;
-  if (f.deepen) config.review.deepen = true;
+  if (f.adaptive && f.deepen) throw new Error('Choose either --adaptive or --deepen.');
+  if (f.adaptive !== undefined) {
+    config.review.adaptive = f.adaptive;
+    if (f.adaptive) config.review.deepen = false;
+  }
+  if (f.deepen) {
+    config.review.deepen = true;
+    config.review.adaptive = false;
+  }
   if (f.sweep !== undefined) config.review.sweep = f.sweep;
   if (f.batch !== undefined) config.review.batch = f.batch;
   if (f.intent !== undefined) config.review.intent = f.intent;
   if (f.secondOpinion !== undefined) config.review.secondOpinion = f.secondOpinion;
+  if (f.recheckRejections !== undefined) config.review.recheckRejections = f.recheckRejections;
+  if (f.recheckRejections && (!config.review.selfCritique || !config.review.secondOpinion))
+    throw new Error('--recheck-rejections requires --self-critique and --second-opinion.');
   if (f.notes !== undefined) config.review.notes = f.notes;
   if (f.analyzers === false) {
     config.analyzers.builtin = false;
@@ -438,6 +493,14 @@ async function execute(
 export function addTuningOptions(cmd: Command): Command {
   return cmd
     .optionsGroup('Models:')
+    .option(
+      '--hybrid-economy',
+      'experimental Anthropic preset: Haiku reviews and verifies, Sonnet checks serious or disputed findings',
+    )
+    .option(
+      '--hybrid',
+      'experimental Anthropic API preset: Haiku 5.5 review and sweep, Sonnet 5.5 verification',
+    )
     .option('--provider <id>', 'provider for the review (and critique, unless --critique-provider)')
     .option('--model <id>', 'model for the review role')
     .option('--reasoning <level>', `reasoning effort: ${REASONING_LEVELS.join('|')}`)
@@ -452,6 +515,7 @@ export function addTuningOptions(cmd: Command): Command {
       'full (every real defect; the default) | essential (serious production issues only, fewer tokens)',
     )
     .option('--essential', 'same as --depth essential')
+    .option('--quick', 'alias for --essential')
     .option('--full', 'same as --depth full (the default)')
     .option('--min-severity <severity>', `drop findings below this severity (${SEVERITIES.join('|')})`)
     .option('--self-critique', 'verify findings with a second pass (default from config)')
@@ -476,6 +540,8 @@ export function addRunLimitOptions(cmd: Command): Command {
       '--passes <list>',
       'review passes per chunk: general | local,contracts (changed lines, then consumers)',
     )
+    .option('--adaptive', 'experimental: repeat high-risk chunks and recheck major severity downgrades')
+    .option('--no-adaptive', 'disable adaptive review')
     .option('--audit', 'experimental: audit every changed function one by one')
     .option(
       '--deepen',
@@ -503,6 +569,11 @@ export function addRunLimitOptions(cmd: Command): Command {
       'a second verifier re-checks findings the critic was not sure about (default at full depth)',
     )
     .option('--no-second-opinion', 'one verifier only')
+    .option(
+      '--recheck-rejections',
+      'experimental: independently verify up to two serious or contract-related rejections',
+    )
+    .option('--no-recheck-rejections', 'disable independent checks of rejected findings')
     .option(
       '--notes',
       'also list maintainability notes (misleading names, comments or messages, duplication, dead code) in the report and the summary comment (the full-depth default)',

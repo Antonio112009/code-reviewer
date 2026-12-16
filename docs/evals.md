@@ -182,6 +182,26 @@ it exercises the pipeline only.
 The summary on stderr lists the missed defects (with their notes), the unexpected findings and the false
 positives. `--json` prints the whole result on stdout.
 
+## Regression checks
+
+Run a baseline and candidate on the same inputs, for example:
+
+```bash
+code-reviewer eval ci/quality --provider mock --full --min-recall 1 --min-precision 1
+code-reviewer eval ci/quality --provider mock --full --adaptive --compare latest --max-recall-drop 0 --max-precision-drop 0
+```
+
+The mock cases test reporting, duplicate handling and filtering without using a model service.
+For live measurements choose a labelled corpus without mock markers, pin the model and use the same
+`--repeat` on both runs. Compare token use, duration, cost where known and the per-defect results.
+
+Relative limits are absolute differences on a 0–1 scale. A limit of 0.02 allows two percentage points.
+Exit 1 indicates a regression beyond the limit. Exit 2 indicates a missing score, an incomplete run or
+an incompatible baseline. The baseline must record the same case IDs, source inputs, expectations
+and line tolerance. Regenerate results from before `settings.corpusHash` to use these checks.
+Ordinary `--compare` still supports older and overlapping sets. `settings.secondPass` records
+`off`, `adaptive` or `all`.
+
 ## Results and comparisons
 
 Each eval is saved as `.code-reviewer/evals/<eval-id>/result.json` of the current repository (or
@@ -200,6 +220,7 @@ noise or found defects changed. The comparison is stored in the new result.
 | `--concurrency <n>` | Cases reviewed in parallel (default 1). LLM calls within a case follow `review.concurrency`. |
 | `--tolerance <lines>` | Matching tolerance (default 3). |
 | `--out <dir>` | Parent directory of eval results (default `.code-reviewer/evals`). |
+| `--max-recall-drop <0..1>`, `--max-precision-drop <0..1>` | Maximum loss against the comparison run. |
 | `--compare <result>` | Deltas against a previous result. |
 | `--min-recall <0..1>`, `--min-precision <0..1>` | Exit with code 1 when below: a CI gate. |
 | `--keep` | Keep the temporary case repositories (their path is in the result). |

@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Experimental `--adaptive` repeats selected chunks and checks severity downgrades. Dry runs explain
+  the selection and include second-pass prompts in the estimate. `--quick` is an alias for `--essential`.
+- Impact maps prioritize removed and changed signatures across files. The second verifier's cache
+  includes the first verdict. Markdown and HTML show severity changes and both verifier reasons.
+- Eval comparisons can enforce maximum recall and precision drops on matching case sets.
+- Updated provider and tooling dependencies, MCP annotations and Secretlint rules. Package checks
+  cover the public JavaScript API and bundled ast-grep on Alpine Linux.
+
 ## 0.13.1 — 2026-11-11
 
 ### Packaging

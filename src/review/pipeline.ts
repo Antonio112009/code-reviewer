@@ -83,8 +83,10 @@ import type {
 import { newRunId, shortHash } from '../util/ids';
 import type { Logger } from '../util/logger';
 import { packageVersion } from '../util/paths';
+import { riskReasons } from './adaptive';
 import { deepenAdvice } from './advice';
 import { attributeFindings } from './attribution';
+import { contractChecks } from './contracts';
 import { coverageMap, type PartResult } from './coverage';
 import { type CritiqueCache, critiqueFindings, critiqueNotes } from './critique';
 import { dedupeFindings, titleSimilarity } from './dedupe';
@@ -123,6 +125,7 @@ import {
   critiqueFindingIdentity,
   critiqueInstructions,
   notesInstructions,
+  rejectionInstructions,
   repairPrompt,
   reviewInstructions,
   reviewPrompt,
@@ -133,7 +136,7 @@ import {
   sweepInstructions,
   sweepPrompt,
 } from './prompts';
-import { atReportedSpot, SWEEP_SOURCE, sweepParts } from './sweep';
+import { atReportedSpot, independentSweepFinding, numericGuards, SWEEP_SOURCE, sweepParts } from './sweep';
 import { taskTimeoutMs } from './timeouts';
 import { requireFailurePath, validateFindings } from './validate';
 
@@ -415,6 +418,7 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
   const repo = await GitRepo.find(req.cwd);
   const repoRoot = repo?.root ?? path.resolve(req.cwd);
   const routing = resolveRouting(config);
+  const tiered = config.review.tieredCritique && config.review.secondOpinion && !!routing.critique;
   for (const [role, route] of Object.entries(routing)) {
     const cfg = route ? config.providers[route.provider] : undefined;
     if (cfg && isUnconfined(cfg)) {
@@ -759,6 +763,9 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
   const chunkSkills = new Map<string, SkillMatch[]>();
   /** Skills that matched a chunk but did not fit the skill budget (best first): listed by their topics. */
   const chunkSkillsDropped = new Map<string, Skill[]>();
+  const adaptive = config.review.adaptive === true && !config.review.deepen;
+  const selected = new Map<string, string[]>();
+  const repeat = (c: Chunk) => config.review.deepen || selected.has(c.id);
   const chunkHints = new Map<string, StaticHit[]>();
   const chunkStack = new Map<string, string>();
   /**
@@ -770,6 +777,10 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
     const owned = chunk.files.map((f) => unitByPath.get(f)).filter((u): u is ReviewUnit => u !== undefined);
     const { shown: hints, overflow } = hintsForChunk(analysis.hits, chunk, config.analyzers.maxHintsPerChunk);
     chunkHints.set(chunk.id, hints);
+    if (adaptive) {
+      const reasons = riskReasons(chunk, unitByPath, [...hints, ...overflow]);
+      if (reasons.length) selected.set(chunk.id, reasons);
+    }
     for (const h of [...hints, ...overflow]) {
       if (h.nonRejectable && !mustReport.has(h.id))
         mustReport.set(h.id, { hit: h, chunkId: chunk.id, claimedBy: new Set() });
@@ -838,12 +849,14 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
         ? { skillsDropped: chunkSkillsDropped.get(c.id)!.map((s) => s.id) }
         : {}),
       groupReasons: c.groupReasons ?? [],
+      ...(selected.has(c.id) ? { adaptiveReasons: selected.get(c.id) } : {}),
       hints: chunkHints.get(c.id)?.length ?? 0,
       timeoutMs: taskTimeoutMs(config.review, c.tokens),
     })),
     totalTokens: chunks.reduce((s, c) => s + c.tokens, 0),
     projectRules: [...rules.sources, ...rules.scoped.map((r) => r.source)],
     routing,
+    ...(tiered ? { tieredCritique: true } : {}),
     ...(stack ? { stack } : {}),
     analyzers: analysis.runs,
     skills: [...new Set([...chunkSkills.values()].flat().map((m) => m.skill.id))].sort(),
@@ -852,11 +865,12 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
   const promptTokens = chunks.reduce(
     (n, c) =>
       n +
-      c.tokens +
-      instructionTokens +
-      (chunkSkills.get(c.id) ?? []).reduce((k, m) => k + m.skill.tokens, 0) +
-      estimateTokens(skillSummaries(chunkSkillsDropped.get(c.id) ?? []).join('\n')) +
-      (chunkHints.get(c.id)?.length ?? 0) * TOKENS_PER_HINT,
+      (repeat(c) ? 2 : 1) *
+        (c.tokens +
+          instructionTokens +
+          (chunkSkills.get(c.id) ?? []).reduce((k, m) => k + m.skill.tokens, 0) +
+          estimateTokens(skillSummaries(chunkSkillsDropped.get(c.id) ?? []).join('\n')) +
+          (chunkHints.get(c.id)?.length ?? 0) * TOKENS_PER_HINT),
     0,
   );
   if (chunks.length) {
@@ -864,7 +878,11 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
       {
         provider: routing.review.provider,
         model: routing.review.model,
-        usage: { inputTokens: promptTokens, outputTokens: 0, requests: chunks.length },
+        usage: {
+          inputTokens: promptTokens,
+          outputTokens: 0,
+          requests: chunks.length + chunks.filter(repeat).length,
+        },
       },
       config.pricing,
     );
@@ -925,7 +943,12 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
       concurrency: config.review.concurrency,
       advisoryConfidence: config.review.advisoryConfidence,
       secondOpinion: config.review.secondOpinion,
+      ...(tiered ? { tieredCritique: true } : {}),
+      ...(config.review.selfCritique && config.review.secondOpinion && config.review.recheckRejections
+        ? { recheckRejections: true }
+        : {}),
       deepen: config.review.deepen,
+      ...(adaptive ? { adaptive } : {}),
       sweep: config.review.sweep,
       chunking: chunkingUsed,
       notes: config.review.notes,
@@ -969,6 +992,7 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
         : {}),
       status: 'pending',
       findings: 0,
+      ...(selected.has(c.id) ? { adaptiveReasons: selected.get(c.id) } : {}),
       hints: chunkHints.get(c.id)?.length ?? 0,
       timeoutMs: taskTimeoutMs(config.review, c.tokens),
     })),
@@ -1113,6 +1137,9 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
       };
     }
 
+    const checks =
+      tiered && mode === 'diff' ? contractChecks(units, config.review.tools ? chunks : []) : undefined;
+
     // The sweep's calls, built once: with `review.batch` they start now, next to the chunk reviews, so the
     // batch's latency hides behind them; otherwise in phase 6b.
     const sweepRole: Role = routes.sweep ? 'sweep' : 'review';
@@ -1127,10 +1154,15 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
             const task: AgentTask = {
               kind: 'findings',
               label,
-              instructions: sweepInstructions(mode, depth),
+              instructions: sweepInstructions(
+                mode,
+                depth,
+                tiered && mode === 'diff' ? numericGuards(part, unitByPath) : [],
+              ),
               prompt: sweepPrompt({
                 target,
                 chunks: part,
+                checks: checks?.sweep(part),
                 part: { index, total: all.length },
                 ...(intentText ? { intent: intentText } : {}),
               }),
@@ -1550,7 +1582,7 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
             cacheUse!.saved.inputTokens += entry.usage?.inputTokens ?? 0;
             cacheUse!.saved.outputTokens += entry.usage?.outputTokens ?? 0;
             const cached = await fromCache(entry, chunk, part, hints);
-            if (config.review.deepen) await deepen(cached, chunk, part, hints, task);
+            if (repeat(chunk)) await deepen(cached, chunk, part, hints, task);
             return [cached];
           }
           const halves = entry?.kind === 'split' && level < MAX_SPLIT_LEVEL ? splitChunk(part) : undefined;
@@ -1566,7 +1598,7 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
           const out = await reviewOnce(chunk, part, hints, task);
           // The first pass is cached alone (shared with runs without --deepen); the second pass on its own.
           await remember(out, task, chunk, part);
-          if (config.review.deepen && !out.salvaged) await deepen(out, chunk, part, hints, task);
+          if (repeat(chunk) && !out.salvaged) await deepen(out, chunk, part, hints, task);
           return [out];
         } catch (err) {
           const failure = failureKindOf(err, req.signal);
@@ -1742,6 +1774,14 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
           findings: 0,
           duplicates: 0,
         };
+        const overlaps: Finding[] = [];
+        const collectSweep = (found: Finding[]) => {
+          record.findings += found.length;
+          for (const f of found) {
+            if (atReportedSpot(f, reportedSoFar)) overlaps.push(f);
+            else collected.push(f);
+          }
+        };
         for (const [index, { part, label, task, key }] of sweepPlan.entries()) {
           if (req.signal?.aborted || router.fatal) break;
           const files = new Set(part.flatMap((c) => c.files));
@@ -1765,10 +1805,7 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
               f.origin = 'llm';
               return f;
             });
-            const fresh = found.filter((f) => !atReportedSpot(f, reportedSoFar));
-            collected.push(...fresh);
-            record.findings += found.length;
-            record.duplicates += found.length - fresh.length;
+            collectSweep(found);
             continue;
           }
           try {
@@ -1811,11 +1848,7 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
               f.origin = 'llm';
               return f;
             });
-            // What a chunk review already reported at the same spot is the same defect, as a rule: not again.
-            const fresh = found.filter((f) => !atReportedSpot(f, reportedSoFar));
-            collected.push(...fresh);
-            record.findings += found.length;
-            record.duplicates += found.length - fresh.length;
+            collectSweep(found);
             if (key && !result.salvaged) {
               const used = sumUsage(spend.map((x) => x.usage));
               await cache!.set('review', key, {
@@ -1848,6 +1881,19 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
             charge('sweep', spend);
           }
         }
+        const independent =
+          tiered && overlaps.length
+            ? independentSweepFinding(
+                overlaps,
+                collected.filter((f) => f.origin === 'llm'),
+              )
+            : undefined;
+        record.duplicates = overlaps.length;
+        if (independent) {
+          collected.push(independent);
+          record.duplicates--;
+          record.retainedOverlap = true;
+        }
         run.sweep = record;
         await persist();
       });
@@ -1879,13 +1925,16 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
     if (merged) logger.debug(`merged ${merged} duplicate finding(s)`);
     const rejected: Finding[] = [...validated.dropped, ...hintRejected];
     let final = unique;
+    let secondOpinions = 0;
+    let escalationResults: NonNullable<RunRecord['funnel']>['escalationResults'];
+    let rejectionChecks: NonNullable<RunRecord['funnel']>['rejectionChecks'];
     const aborted = () => req.signal?.aborted === true;
 
     /** Critic verdicts by finding: reused while the finding, its code and the files the critic read are unchanged. */
-    const critiqueCache = (c: ResultCache, instructions: string): CritiqueCache => {
+    const critiqueCache = (c: ResultCache, instructions: string, role: Role = 'critique'): CritiqueCache => {
       const keyOf = (f: Finding, excerpt: string) =>
         critiqueCacheKey({
-          route: currentRoute('critique'),
+          route: currentRoute(role),
           instructions,
           finding: critiqueFindingIdentity(f),
           excerpt,
@@ -1911,15 +1960,17 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
       notes = [];
     }
 
+    const firstRole = tiered ? 'review' : 'critique';
     // 8. Self-critique ---------------------------------------------------------------------------------
     if (routes.critique && final.length > 0 && aborted()) {
       warn('Interrupted — self-critique skipped; findings are unverified.');
     } else if (routes.critique && final.length > 0) {
-      const critique = routes.critique;
+      const critique = routes[firstRole]!;
       await phase('critique', `Verifying ${final.length} finding(s)`, async () => {
         emit({ type: 'critique-start', findings: final.length, batches: Math.ceil(final.length / 8) });
         const outcome = await critiqueFindings(final, {
-          provider: new RoutedProvider('critique', router, registry),
+          provider: new RoutedProvider(firstRole, router, registry),
+          contractCheck: checks?.finding,
           model: critique.model,
           reasoning: critique.reasoning,
           mode,
@@ -1935,11 +1986,25 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
           signal: req.signal,
           ...(mode === 'diff' ? { changedLines: changedLinesOf(units) } : {}),
           onBatchDone: ({ batch, total }) => emit({ type: 'critique-progress', batch, total }),
-          ...(cache ? { cache: critiqueCache(cache, critiqueInstructions(mode, depth, dependencies)) } : {}),
+          ...(cache
+            ? { cache: critiqueCache(cache, critiqueInstructions(mode, depth, dependencies), firstRole) }
+            : {}),
           ...(config.review.secondOpinion
             ? {
                 secondOpinion: {
                   ...secondOpinionRange(config.review),
+                  escalation: tiered
+                    ? { ...routes.critique!, provider: new RoutedProvider('critique', router, registry) }
+                    : undefined,
+                  recheckDowngrades: adaptive,
+                  recheckRejected: config.review.recheckRejections
+                    ? {
+                        changes: mode === 'diff' ? unitByPath : undefined,
+                        cache: cache
+                          ? critiqueCache(cache, rejectionInstructions(mode, depth, dependencies))
+                          : undefined,
+                      }
+                    : undefined,
                   ...(cache
                     ? { cache: critiqueCache(cache, secondOpinionInstructions(mode, depth, dependencies)) }
                     : {}),
@@ -1947,6 +2012,14 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
               }
             : {}),
         });
+        if (outcome.escalationSpend) {
+          const subtotal = new CostMeter(config.pricing);
+          subtotal.add(outcome.escalationSpend);
+          run.escalationCost = subtotal.summary();
+        }
+        escalationResults = outcome.escalationResults;
+        secondOpinions = outcome.secondOpinions ?? 0;
+        rejectionChecks = outcome.rejectionChecks;
         if (outcome.secondOpinions) {
           logger.debug(`second opinion on ${outcome.secondOpinions} finding(s)`);
         }
@@ -1961,10 +2034,10 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
       });
     }
     if (routes.critique && notes.length > 0 && !aborted()) {
-      const critique = routes.critique;
+      const critique = routes[firstRole]!;
       await phase('critique', `Checking ${notes.length} maintainability note(s)`, async () => {
         const outcome = await critiqueNotes(notes, {
-          provider: new RoutedProvider('critique', router, registry),
+          provider: new RoutedProvider(firstRole, router, registry),
           model: critique.model,
           reasoning: critique.reasoning,
           mode,
@@ -1979,7 +2052,7 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
           batchTokenBudget: Math.max(8_000, Math.floor(budget / 2)),
           signal: req.signal,
           ...(mode === 'diff' ? { changedLines: changedLinesOf(units) } : {}),
-          ...(cache ? { cache: critiqueCache(cache, notesInstructions(mode, dependencies)) } : {}),
+          ...(cache ? { cache: critiqueCache(cache, notesInstructions(mode, dependencies), firstRole) } : {}),
         });
         notes = outcome.kept;
         rejected.push(...outcome.rejected);
@@ -2037,18 +2110,22 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
     const advisory = final.filter(isAdvisory);
     if (advisory.length) run.advisory = sortFindings(advisory);
     run.rejected = sortFindings(rejected);
-    const verdictsOf = (list: readonly Finding[]) => list.map((f) => f.critique?.verdict);
-    const kept = [...final, ...notes];
+    const verdicts = [...final, ...notes].map((f) =>
+      f.critique?.unverified ? undefined : f.critique?.verdict,
+    );
     run.funnel = {
       reported: collected.filter((f) => f.origin !== 'static').length,
       static: collected.filter((f) => f.origin === 'static').length,
       validated: validated.kept.length,
       deduped: unique.length,
+      ...(tiered ? { escalated: secondOpinions } : {}),
+      ...(escalationResults ? { escalationResults } : {}),
+      ...(rejectionChecks ? { rejectionChecks } : {}),
       critiqued: {
-        confirmed: verdictsOf(kept).filter((v) => v === 'confirmed').length,
-        uncertain: verdictsOf(kept).filter((v) => v === 'uncertain').length,
+        confirmed: verdicts.filter((v) => v === 'confirmed').length,
+        uncertain: verdicts.filter((v) => v === 'uncertain').length,
         rejected: rejected.filter((f) => f.droppedReason === 'critique').length,
-        unverified: kept.filter((f) => !f.critique).length,
+        unverified: verdicts.filter((v) => !v).length,
       },
       belowThreshold: rejected.filter(
         (f) => f.droppedReason === 'below-threshold' || f.droppedReason === 'below-severity',
@@ -2089,7 +2166,7 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
     run.durationMs = Date.now() - startedAt;
     const cost = meter.summary();
     if (cost) run.cost = cost;
-    const deepenTip = deepenAdvice(run, config.review.deepen);
+    const deepenTip = deepenAdvice(run, config.review.deepen || adaptive);
     if (deepenTip) run.advice = { deepen: deepenTip };
     if (cacheUse) run.cache = cacheUse;
     await cache

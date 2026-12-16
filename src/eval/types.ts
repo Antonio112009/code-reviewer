@@ -173,6 +173,7 @@ export interface AggregateMetrics extends Metrics {
 }
 
 export interface EvalSettings {
+  corpusHash?: string;
   version: string;
   corpus: string[];
   filter?: string[];
@@ -182,6 +183,9 @@ export interface EvalSettings {
   routing: Partial<Record<Role, { provider: string; model?: string; reasoning: ReasoningLevel }>>;
   fallbacks: Array<{ role: Role; from: string; to: string; reason: string }>;
   depth: 'essential' | 'full';
+  tieredCritique?: boolean;
+  recheckRejections?: boolean;
+  secondPass?: 'off' | 'adaptive' | 'all';
   selfCritique: boolean;
   minConfidence: number;
   minSeverity: Severity;

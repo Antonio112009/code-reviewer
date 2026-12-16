@@ -3,7 +3,7 @@ import type { Command } from 'commander';
 import { builtinCorpusDir, filterCases, loadCases } from '../../eval/cases';
 import { compareResults } from '../../eval/compare';
 import { DEFAULT_TOLERANCE } from '../../eval/metrics';
-import { type EvalEvent, runEval } from '../../eval/runner';
+import { corpusHash, type EvalEvent, runEval } from '../../eval/runner';
 import { loadEvalResult, saveEvalResult } from '../../eval/store';
 import type { EvalResult } from '../../eval/types';
 import { formatDuration, formatTokens } from '../../report/common';
@@ -31,6 +31,8 @@ interface EvalFlags extends ReviewFlags {
   repeat?: string;
   tolerance?: string;
   compare?: string;
+  maxRecallDrop?: string;
+  maxPrecisionDrop?: string;
   minRecall?: string;
   minPrecision?: string;
   keep?: boolean;
@@ -77,7 +79,7 @@ function progress(logger: Logger, repeat: number): (e: EvalEvent) => void {
 /** Exit code for the finished eval: errors first (the numbers are incomplete), then the quality gates. */
 export function evalExitCode(
   result: EvalResult,
-  gates: { minRecall?: number; minPrecision?: number },
+  gates: { minRecall?: number; minPrecision?: number; maxRecallDrop?: number; maxPrecisionDrop?: number },
   logger: Logger,
 ): number {
   const agg = result.aggregate;
@@ -97,6 +99,28 @@ export function evalExitCode(
   };
   check('recall', agg.recall, gates.minRecall, 'no expected defects in the selected cases');
   check('precision', agg.precision, gates.minPrecision, 'no findings were reported');
+  for (const [metric, limit] of [
+    ['recall', gates.maxRecallDrop],
+    ['precision', gates.maxPrecisionDrop],
+  ] as const) {
+    if (limit === undefined) continue;
+    const comparison = result.comparison;
+    const change = comparison?.[metric].delta;
+    if (
+      !comparison?.common ||
+      comparison.added.length ||
+      comparison.removed.length ||
+      agg.failedChunks ||
+      change == null
+    ) {
+      logger.error(`Cannot compare ${metric} on incomplete or different case sets, or without both scores.`);
+      return EXIT.error;
+    }
+    if (-change > limit + 1e-9) {
+      logger.error(`${metric} fell by ${pct(-change)}, exceeding --max-${metric}-drop ${pct(limit)}`);
+      code = EXIT.findings;
+    }
+  }
   return code;
 }
 
@@ -108,6 +132,10 @@ async function executeEval(paths: string[], flags: EvalFlags, globals: GlobalOpt
     const concurrency = parseNumber(flags.concurrency, '--concurrency', { min: 1, max: 32, int: true }) ?? 1;
     const tolerance =
       parseNumber(flags.tolerance, '--tolerance', { min: 0, max: 1000, int: true }) ?? DEFAULT_TOLERANCE;
+    const maxRecallDrop = parseNumber(flags.maxRecallDrop, '--max-recall-drop', { min: 0, max: 1 });
+    const maxPrecisionDrop = parseNumber(flags.maxPrecisionDrop, '--max-precision-drop', { min: 0, max: 1 });
+    const relative = maxRecallDrop !== undefined || maxPrecisionDrop !== undefined;
+    if (relative && !flags.compare) throw new Error('Relative quality gates require --compare.');
     const minRecall = parseNumber(flags.minRecall, '--min-recall', { min: 0, max: 1 });
     const minPrecision = parseNumber(flags.minPrecision, '--min-precision', { min: 0, max: 1 });
     const filter = (flags.filter ?? '')
@@ -130,6 +158,19 @@ async function executeEval(paths: string[], flags: EvalFlags, globals: GlobalOpt
     // Before the run: a mistyped reference must not cost a whole eval.
     const previous = flags.compare ? await loadEvalResult(flags.compare, { cwd, evalsDir }) : undefined;
 
+    if (relative && previous) {
+      const baseline = previous.result;
+      if (
+        baseline.status !== 'completed' ||
+        baseline.cases.some((c) => c.metrics.errors || c.metrics.failedChunks || !c.metrics.runs) ||
+        baseline.settings?.corpusHash !== corpusHash(cases) ||
+        baseline.settings.tolerance !== tolerance
+      ) {
+        throw new Error(
+          'Relative quality gates require a completed baseline with the same corpus and tolerance. Regenerate older baselines.',
+        );
+      }
+    }
     const id = newRunId();
     const dir = path.join(evalsDir, id);
     const routing = resolveRouting(loaded.config);
@@ -172,7 +213,7 @@ async function executeEval(paths: string[], flags: EvalFlags, globals: GlobalOpt
     }
     if (flags.json) process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
     if (lifecycle.interrupted) return lifecycle.interruptExitCode ?? EXIT.error;
-    return evalExitCode(result, { minRecall, minPrecision }, logger);
+    return evalExitCode(result, { minRecall, minPrecision, maxRecallDrop, maxPrecisionDrop }, logger);
   } catch (err) {
     logger.error((err as Error).message);
     if (lifecycle.interrupted) return lifecycle.interruptExitCode ?? EXIT.error;
@@ -202,6 +243,8 @@ export function registerEvalCommand(program: Command): void {
       '--compare <result>',
       'show deltas against a previous result: result.json, its directory, an id or "latest"',
     )
+    .option('--max-recall-drop <0..1>', 'maximum absolute recall loss against --compare')
+    .option('--max-precision-drop <0..1>', 'maximum absolute precision loss against --compare')
     .option('--min-recall <0..1>', 'exit with code 1 when recall is below this (CI gate)')
     .option('--min-precision <0..1>', 'exit with code 1 when precision is below this (CI gate)')
     .option('--keep', 'keep the temporary case repositories (debugging)')

@@ -219,6 +219,8 @@ export interface AuthorInfo {
 }
 
 export interface CritiqueInfo {
+  /** Synthetic uncertain verdict when the first verifier gave no answer. */
+  unverified?: true;
   verdict: Verdict;
   confidence: number;
   reason: string;
@@ -518,6 +520,7 @@ export interface ChunkRecord {
   skillsDropped?: string[];
   /** `review.audit`: changed functions listed in the prompt and how many the model recorded as audited. */
   audit?: { listed: number; audited: number };
+  adaptiveReasons?: string[];
   /** `review.deepen`: findings the second pass added (set when one ran). */
   deepened?: number;
   /** Provider/model that actually reviewed the chunk (after any fallback). */
@@ -597,7 +600,10 @@ export interface RunRecord {
     /** The settings below decide what a run reports as well (older runs: absent). */
     advisoryConfidence?: number;
     secondOpinion?: boolean;
+    tieredCritique?: boolean;
+    recheckRejections?: boolean;
     deepen?: boolean;
+    adaptive?: boolean;
     /** `review.sweep`: a call over the whole change for what the chunks missed. */
     sweep?: boolean;
     /** The chunking that was used (`auto` resolved to `file` or `smart`). */
@@ -632,6 +638,8 @@ export interface RunRecord {
     failed: number;
     findings: number;
     duplicates: number;
+    /** One nearby sweep finding survived the location filter for independent verification. */
+    retainedOverlap?: true;
     cached?: number;
     /** Parts answered through a batch interface (`review.batch`). */
     batched?: number;
@@ -651,6 +659,12 @@ export interface RunRecord {
     static: number;
     validated: number;
     deduped: number;
+    /** Findings selected for the stronger verifier, including cached verdicts. */
+    escalated?: number;
+    /** Subsets of escalated. The remainder received fresh verdicts. */
+    escalationResults?: { cached: number; missing: number };
+    /** Optional independent checks of first-pass rejections, before threshold filtering. */
+    rejectionChecks?: { selected: number; restored: number; cached: number };
     critiqued: { confirmed: number; uncertain: number; rejected: number; unverified: number };
     belowThreshold: number;
     main: number;
@@ -681,6 +695,8 @@ export interface RunRecord {
   usage: Usage;
   /** Cost of the run, when at least part of it is known. */
   cost?: CostSummary;
+  /** Subtotal already included in the critique stage. Omitted if no escalation calls ran. */
+  escalationCost?: CostSummary;
   /** Result cache use, when the cache was on. */
   cache?: CacheUse;
   summary?: string;

@@ -207,7 +207,54 @@ reported ("reportedBy"), as evidence to check, not a verdict. The first pass is 
 the second under its own (`SECOND_PASS`), so a run with `--deepen` after one without it pays only for the
 second pass. A failed second pass keeps the first and its usage.
 
-Without `--deepen`, `review/advice.ts` suggests it after a run with findings (`run.advice.deepen`: every
+The experimental `--hybrid` CLI preset resolves to ordinary Anthropic roles before planning. Haiku 5.5
+handles review and sweep, including repeated chunks. Sonnet 5.5 handles the critique role, including
+notes and second opinions. The preset enables self-critique and defaults to failing on unavailable
+models. The ordinary route identities drive caching and cost attribution. Notes and defects are
+deduplicated separately so disabling notes cannot suppress a defect.
+
+The alternative `--hybrid-economy` preset enables `review.tieredCritique` and second opinions.
+The review role supplies the first verifier and note checks. The critique role handles retained
+high-impact or disputed findings and selected rejections. Each verification cache key uses the
+actual role for that pass. All verdict tasks can use the verification budget reserve, independent
+of the model used. The funnel counts selected escalations and tracks cached and missing answers separately.
+A missing first verdict counts as unverified. A missing second verdict preserves the first decision.
+
+For tiered diffs, `review/contracts.ts` indexes possible callers in the other reviewed files.
+The sweep gets up to two questions per part about changed contracts, paired conditions or
+multiple early returns. The initial verifier gets at most one nearby question per defect.
+Counter updates receive a targeted check only when verifying a reported race. A location from the existing impact map
+can direct a tool-enabled verifier to an unchanged caller. When asked for an independent assessment,
+the initial verifier sees the evidence without the reviewer's confidence. Info findings and counter
+checks retain that score. The original score remains in the run and the cache key.
+
+For Java overrides involving null, a tiered verifier with read tools can also see a nearby
+`@return` guarantee or nullability annotation from a possible parent declaration. The name
+and parent match are heuristic. The model must verify dispatch, reachability and the guarantee.
+The sweep prompt and the verification excerpt each participate in their respective cache keys,
+so a different caller snippet or inherited guarantee invalidates the affected answer.
+
+With `review.recheckRejections` enabled, `review/critique.ts` selects at most two rejections from the
+first critic before running the usual second opinions. It checks them afterwards, using a distinct
+instruction string and cache key. The verifier sees the original reviewer title, confidence and severity
+without the earlier rejection or replacement approval. In diff mode the matching hunk contributes
+up to 25 lines of 200 characters each, including removed code, to the prompt and the cache identity.
+Only confirmed non-info findings at confidence
+0.5 or higher can be restored. They carry the rejection in `critique.firstOpinion` and go through the
+ordinary report thresholds. Missing verdicts and failed calls preserve the rejection. A finding rejected
+during a normal second opinion is ineligible for another check.
+
+In adaptive mode (`review.adaptive`, off by default), `review/adaptive.ts` selects whole chunks before
+any review calls. It checks paths and edited lines, static hints and unchanged consumers from the impact
+map. Expansion ranks removals and changed signatures across files before applying the symbol limit.
+Plans and chunk records carry `adaptiveReasons`. Input estimates count selected prompts twice.
+A recovery split inherits its parent selection. Cached and fresh first passes use the same selection.
+Test files contribute only concurrency signals from code. The keyword check ignores changed lines
+starting with `//`. Static hints and contract impact are independent. When enabled, the second verifier
+also checks retained major or critical downgrades and low-confidence major or critical findings.
+Its cache key includes the first verdict, reason and reviewer severity. Reports retain both opinions.
+
+With neither second-pass mode enabled, `review/advice.ts` suggests it after a run with findings (`run.advice.deepen`: every
 reviewed chunk and an estimate of `DEEPEN_COST_FACTOR` × the first pass's cost, left out when a chunk's cost is
 unknown); `deepenAdviceText` renders it in the summary and the markdown report.
 ### The change's intent (`review.intent`, `--intent`; experimental, off)
@@ -249,8 +296,12 @@ With `review.sweep`, after the chunk reviews `runReview` makes one more review c
 `sweepParts` (`review/sweep.ts`) groups the code of every chunk, each once, up to the prompt room, so most
 changes take one call. `sweepInstructions` / `sweepPrompt` show the whole change without read tools and ask
 broadly for its defects, telling nothing about the chunk reviews. A finding at the spot of one a chunk review
-reported (`atReportedSpot`: same file, lines overlapping give or take two) is dropped as the same defect; the
-rest join the collected findings with `source.chunkIds = ["sweep"]` and go through validation, dedupe and the
+reported (`atReportedSpot`, same file within two lines) is normally dropped. In tiered mode,
+`independentSweepFinding` can retain one candidate across all parts, including cached parts.
+It compares the category, span, title and failure path. Maintainability notes alone cannot rule out a defect.
+`run.sweep.retainedOverlap` marks selection before validation. For Python diffs, up to three changed
+truth tests guarding numeric conversions supply line numbers to the sweep instructions per part.
+These instructions participate in the existing sweep cache key. Surviving findings join the collected findings with `source.chunkIds = ["sweep"]` and go through validation, dedupe and the
 critic. A failed sweep leaves the chunk reviews standing. `run.sweep` records the calls, failures, findings and
 duplicates. A sweep answer is cached by its whole prompt and route (no read tools, so nothing else can change
 it): the same change reviewed again — a re-run, a CI retry — reuses it, and `run.sweep.cached` counts those

@@ -292,6 +292,82 @@ reviewers wrote: F1 12.9% → 15.3% on those 30 pull requests and 10.6% → 13.9
 same price and precision. `review.notes: false` or `--no-notes` turns them off; `review.maxNotes` (5) caps
 them.
 
+### Hybrid review (experimental)
+
+Run `code-reviewer review --hybrid --dry-run --json` to inspect the model routes before making paid calls.
+Remove `--dry-run` to use the Anthropic API. Haiku 5.5 reviews chunks and runs the whole-diff sweep when
+enabled. Sonnet 5.5 verifies findings, checks maintainability notes and handles second opinions. This
+preset enables self-critique and fails if a model is unavailable unless you explicitly set
+`--on-unavailable`. It also works with `files` and `eval`.
+
+Use `--hybrid --adaptive` to have Haiku repeat selected chunks before verification. To choose different
+models, replace `--hybrid` with the individual provider and model flags. For a cost-controlled trial,
+use `--max-cost` and allow for calls already in flight.
+
+### Economy hybrid review (experimental)
+
+Run `code-reviewer review --hybrid-economy --dry-run --json` to check the plan before paying for calls.
+This preset is available for `review`, `files` and `eval`. Choose one of `--hybrid` and `--hybrid-economy`.
+
+Haiku 5.5 reviews the code, runs the sweep if enabled, checks notes and verifies each potential defect.
+Sonnet 5.5 gives a second opinion on retained findings that are major or critical before or after
+verification, concern security or data loss, have an uncertain verdict or fall in the usual borderline
+confidence range. Protected static findings keep their existing handling. The preset also enables the
+limited rejection checks below. Use `--no-recheck-rejections` to skip them. Model calls use the Anthropic
+API and savings depend on how many findings need both models.
+
+In diff reviews, Haiku checks how changed return values reach callers in other files and tries
+boundary cases for combined conditions and early returns. The first verifier can also check reported races in
+counter updates and look for a Java override that contradicts a documented non-null return.
+These checks use existing prompts. The usual confidence, severity and escalation rules still apply,
+so the number of Sonnet calls can change.
+
+For custom roles set `review.tieredCritique: true` with self-critique and second opinions enabled.
+The first check uses the review role and its reasoning level. Escalations use the critique role.
+The JSON report records the number of findings selected for escalation in `funnel.escalated`,
+including cached verdicts and rejection checks. The CLI, Markdown and HTML summaries split these into
+fresh verdicts, cache hits and missing answers. JSON provides the last two counts in
+`funnel.escalationResults` when findings were selected. When escalation calls run, `escalationCost` shows their
+subtotal. The critique stage and overall cost already include that amount.
+
+### Rechecking rejected findings (experimental)
+
+Run `code-reviewer review --hybrid --full --recheck-rejections` to let the configured critic independently
+verify up to two first-pass rejections per review. This also works without `--hybrid`. The extra check
+uses the original finding and code, without the prior verdict. For diffs it also sees a short patch excerpt to
+check whether the failure already existed. It can add model calls even when the first critic rejected everything.
+
+Priority goes to critical findings, then major findings with reviewer confidence of at least 0.5.
+Other non-info findings qualify when they describe a failure path and mention a possible return-value
+or API contract violation. This last heuristic recognizes English wording. Notes are excluded.
+Only a confirmed defect with confidence of at least 0.5 can return. The usual severity and confidence
+thresholds still apply, so a recovered finding may appear under “Worth a look”.
+
+When a check runs, the JSON report records the numbers selected, restored before thresholds and
+served from cache in `funnel.rejectionChecks`.
+
+Outside economy mode the feature is off by default. Set `review.recheckRejections: true` in config or pass the flag to
+`review`, `files` or `eval`. It requires self-critique and second opinions, both enabled at full depth
+by default. Use `--no-recheck-rejections` to disable it for a run.
+
+### Adaptive review (experimental)
+
+Run `code-reviewer review --adaptive --dry-run` to see which chunks would get a second pass and why.
+Remove `--dry-run` to run it. Use `--quick` as a shortcut for `--essential`.
+
+`--adaptive` looks for changes to access control, HTTP routes, payments, data mutation and concurrency. It also
+selects chunks with serious static hints or changed declarations with known consumers. These heuristics
+can miss a risk or select a harmless change. A selected chunk gets the same independent second pass as
+`--deepen`. If every chunk qualifies, budget for two passes. With second opinions enabled, a downgrade
+from major or critical also gets another check, as do retained major or critical findings below the usual
+second-opinion confidence range. Publication thresholds stay the same. Test and fixture paths alone
+do not trigger a repeat. Concurrency signals in test code, serious static hints and contract changes still count.
+
+Set `review.adaptive: true` to enable it in config. Use `--no-adaptive` to turn it off. Choose one of
+`--adaptive` and `--deepen` on the command line. In config, `deepen: true` takes precedence.
+The benchmark numbers below measure the all-chunk second pass. Evaluate adaptive review separately
+on changes representative of your project.
+
 ### A second pass for important changes (`--deepen`)
 
 One review pass misses about a quarter of the real defects a second one finds: on 30 real pull requests a
@@ -322,7 +398,11 @@ The review goes through a change chunk by chunk, with tools. Given the whole dif
 finds known bugs that the chunk reviews never report: on Martian's benchmark, of the 36 known bugs only the
 model found, the reviewer had never reported 32. So at full depth, after the chunk reviews one more call reads
 the whole change at once, without tools, and lists its defects (the sweep, `review.sweep`). What it finds where no chunk review reported
-anything goes to the critic like every other finding; what it finds at the same spot is dropped as a duplicate.
+anything goes to the critic like every other finding. Nearby findings are normally dropped as duplicates.
+With tiered verification (`--hybrid-economy`), at most one nearby defect with a distinct failure path
+can continue to verification per review. The same sweep checks changed Python conditions that might
+drop a valid zero before numeric conversion. This adds no sweep calls. Verification cost can vary
+with the findings retained.
 
 | [Martian's Code Review Bench](BENCHMARKS.md#real-bugs-martian-code-review-bench), 50 real PRs, two runs | Precision | Recall | F1 |
 |---|---|---|---|
@@ -515,9 +595,10 @@ prompt, skill, model and depth changes can be compared by numbers:
 - tokens and time.
 
 ```bash
-code-reviewer eval                                  # the built-in corpus: 17 cases, 8 stacks
+code-reviewer eval                                  # 34 cases, including 2 public repository cases
 code-reviewer eval --filter security --repeat 3     # a subset, three runs per case (LLM variance)
 code-reviewer eval --model opus --compare latest    # deltas against the previous eval
+code-reviewer eval --adaptive --compare latest --max-recall-drop 0.02
 code-reviewer eval my-cases/ --min-recall 0.7       # your own cases as a CI gate
 ```
 

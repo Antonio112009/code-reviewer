@@ -459,9 +459,18 @@ const NON_CODE_FILE = new RegExp(`\\.(?:${NON_CODE_EXTENSIONS.join('|')}):\\d+:`
  * Definition lines of `name` in the reviewed revision (`path:line:code`, as `find_symbol` finds them). Empty
  * outside a git work tree, where the search would walk the whole tree.
  */
-export async function findDefinitions(name: string, ctx: ToolContext): Promise<string[]> {
+export async function findDefinitions(
+  name: string,
+  ctx: ToolContext,
+  javaOverride = false,
+): Promise<string[]> {
   if (!ctx.git || !/^[\w$]+$/.test(name)) return [];
-  return gitGrep(ctx, { pattern: definitionPattern(name), mode: 'regex', pathspecs: NON_CODE });
+  const pattern = definitionPattern(name);
+  if (!javaOverride) return gitGrep(ctx, { pattern, mode: 'regex', pathspecs: NON_CODE });
+  // Interface methods can be declarations without a body. Exclude ordinary calls and return statements.
+  const escaped = name.replaceAll('$', '\\$');
+  const prototype = `^\\s*(?!(?:${NOT_A_TYPE})\\b)(?:(?:public|abstract|default)\\s+){0,2}[\\w.$<>?,\\[\\]]+\\s+${escaped}\\s*\\([^;]*\\)\\s*[;{]`;
+  return gitGrep(ctx, { pattern: `${pattern}|${prototype}`, mode: 'regex', pathspecs: ['*.java'] });
 }
 
 const findSymbolTool = defineTool({
