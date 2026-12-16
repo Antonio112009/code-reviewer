@@ -292,6 +292,18 @@ reviewers wrote: F1 12.9% → 15.3% on those 30 pull requests and 10.6% → 13.9
 same price and precision. `review.notes: false` or `--no-notes` turns them off; `review.maxNotes` (5) caps
 them.
 
+### Hybrid review (experimental)
+
+Run `code-reviewer review --hybrid --dry-run --json` to inspect the model routes before making paid calls.
+Remove `--dry-run` to use the Anthropic API. Haiku 5.5 reviews chunks and runs the whole-diff sweep when
+enabled. Sonnet 5.5 verifies findings, checks maintainability notes and handles second opinions. This
+preset enables self-critique and fails if a model is unavailable unless you explicitly set
+`--on-unavailable`. It also works with `files` and `eval`.
+
+Use `--hybrid --adaptive` to have Haiku repeat selected chunks before verification. To choose different
+models, replace `--hybrid` with the individual provider and model flags. For a cost-controlled trial,
+use `--max-cost` and allow for calls already in flight.
+
 ### Adaptive review (experimental)
 
 Run `code-reviewer review --adaptive --dry-run` to see which chunks would get a second pass and why.
@@ -301,12 +313,14 @@ Remove `--dry-run` to run it. Use `--quick` as a shortcut for `--essential`.
 selects chunks with serious static hints or changed declarations with known consumers. These heuristics
 can miss a risk or select a harmless change. A selected chunk gets the same independent second pass as
 `--deepen`. If every chunk qualifies, budget for two passes. With second opinions enabled, a downgrade
-from major or critical also gets another check. Publication thresholds stay the same.
+from major or critical also gets another check, as do retained major or critical findings below the usual
+second-opinion confidence range. Publication thresholds stay the same. Test and fixture paths alone
+do not trigger a repeat. Concurrency signals in test code, serious static hints and contract changes still count.
 
 Set `review.adaptive: true` to enable it in config. Use `--no-adaptive` to turn it off. Choose one of
 `--adaptive` and `--deepen` on the command line. In config, `deepen: true` takes precedence.
-The benchmark numbers below measure the all-chunk second pass. Adaptive review has no measured
-real-world precision or recall yet.
+The benchmark numbers below measure the all-chunk second pass. Evaluate adaptive review separately
+on changes representative of your project.
 
 ### A second pass for important changes (`--deepen`)
 

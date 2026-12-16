@@ -1,3 +1,4 @@
+import { isTestPath } from '../analyzers/hits';
 import type { Chunk, ReviewUnit, StaticHit } from '../types';
 
 // Use only the owned change. A reference excerpt or model output must not trigger extra calls.
@@ -30,18 +31,23 @@ export function riskReasons(
   if (chunk.impact?.some((i) => (i.kind === 'removed' || i.kind === 'signature') && i.sites.length)) {
     reasons.add('changed contract with consumers');
   }
-  function inspect(text: string) {
+  function inspect(text: string, test = false) {
     const words = text.replace(/([a-z])([A-Z])/g, '$1 $2').replaceAll('_', ' ');
     for (const [label, pattern] of signals)
-      if (!reasons.has(label) && pattern.test(words)) reasons.add(label);
+      if ((!test || label === 'concurrency') && !reasons.has(label) && pattern.test(words))
+        reasons.add(label);
   }
   for (const file of chunk.files) {
     const unit = units.get(file);
     if (!unit || /(?:\.(?:mdx?|rst|txt|lock)|(?:^|\/)(?:package-lock\.json|pnpm-lock\.yaml))$/i.test(file))
       continue;
-    inspect(file);
-    if (unit.status === 'file') inspect(unit.content ?? '');
-    for (const hunk of unit.hunks) for (const line of hunk.lines) if (line.type !== 'ctx') inspect(line.text);
+    // Test code can introduce a real race even if its fixture names only describe sample data.
+    const test = isTestPath(file);
+    if (!test) inspect(file);
+    if (unit.status === 'file') inspect(unit.content ?? '', test);
+    for (const hunk of unit.hunks)
+      for (const line of hunk.lines)
+        if (line.type !== 'ctx' && !/^\s*\/\//.test(line.text)) inspect(line.text, test);
   }
   return [...reasons];
 }

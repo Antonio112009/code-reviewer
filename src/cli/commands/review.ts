@@ -27,6 +27,7 @@ export interface ReviewFlags {
   depth?: string;
   essential?: boolean;
   quick?: boolean;
+  hybrid?: boolean;
   full?: boolean;
   minSeverity?: string;
   base?: string;
@@ -168,6 +169,31 @@ export function flagsToOverrides(f: ReviewFlags): PartialConfig {
  * Switching the provider resets the model, since model ids are provider-specific.
  */
 export function applyRoleFlags(config: Config, f: ReviewFlags): void {
+  if (f.hybrid) {
+    if (
+      f.model ||
+      f.critiqueModel ||
+      f.sweepModel ||
+      [f.provider, f.critiqueProvider, f.sweepProvider].some((p) => p !== undefined && p !== 'anthropic') ||
+      f.selfCritique === false
+    ) {
+      throw new Error('--hybrid requires Anthropic and self-critique. Omit explicit model flags.');
+    }
+    if (config.providers.anthropic?.type !== 'anthropic')
+      throw new Error('--hybrid requires the Anthropic API provider.');
+    const model = 'claude-haiku-5-5';
+    f = {
+      ...f,
+      provider: 'anthropic',
+      model,
+      critiqueProvider: 'anthropic',
+      critiqueModel: 'claude-sonnet-5-5',
+      sweepProvider: 'anthropic',
+      sweepModel: model,
+    };
+    config.review.selfCritique = true;
+    config.models.onUnavailable = 'fail';
+  }
   const reasoning = parseEnum(f.reasoning, REASONING_LEVELS, '--reasoning');
   const critiqueReasoning = parseEnum(f.critiqueReasoning, REASONING_LEVELS, '--critique-reasoning');
   const review = config.roles.review ?? { provider: f.provider ?? 'claude' };
@@ -214,6 +240,7 @@ async function interactiveDefaults(
 ): Promise<void> {
   if (
     flags.yes ||
+    flags.hybrid ||
     flags.provider ||
     hasConfig ||
     flags.dryRun ||
@@ -451,6 +478,10 @@ async function execute(
 export function addTuningOptions(cmd: Command): Command {
   return cmd
     .optionsGroup('Models:')
+    .option(
+      '--hybrid',
+      'experimental Anthropic API preset: Haiku 5.5 review and sweep, Sonnet 5.5 verification',
+    )
     .option('--provider <id>', 'provider for the review (and critique, unless --critique-provider)')
     .option('--model <id>', 'model for the review role')
     .option('--reasoning <level>', `reasoning effort: ${REASONING_LEVELS.join('|')}`)

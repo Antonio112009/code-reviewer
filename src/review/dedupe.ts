@@ -25,12 +25,23 @@ export function titleSimilarity(a: string, b: string): number {
 
 function isDuplicate(a: Finding, b: Finding): boolean {
   if (a.file !== b.file) return false;
+  // Never let a maintainability note absorb a defect (especially with notes disabled).
+  const note = a.category === 'maintainability';
+  if (note !== (b.category === 'maintainability')) return false;
   const overlap = a.startLine <= b.endLine + LINE_SLACK && b.startLine <= a.endLine + LINE_SLACK;
   if (!overlap) return false;
   // Adjacent lines often hold different bugs, and so does one span (a function with several defects): merge
   // on a similar title, or on the exact same span when the titles share something.
   const similarity = titleSimilarity(a.title, b.title);
   const sameSpan = a.startLine === b.startLine && a.endLine === b.endLine && a.category === b.category;
+  // Reviewers often select slightly different boundaries for the same duplicated block.
+  if (note && Math.abs(a.startLine - b.startLine) <= 1 && Math.abs(a.endLine - b.endLine) <= 1) {
+    const terms = (title: string) => words(title.replace(/([a-z])([A-Z])/g, '$1 $2'));
+    const left = terms(a.title);
+    const right = terms(b.title);
+    const common = [...left].filter((w) => w.length >= 4 && right.has(w)).length;
+    if (common >= 4 && common >= 0.75 * Math.min(left.size, right.size)) return true;
+  }
   return similarity >= TITLE_SIMILARITY || (sameSpan && similarity >= SAME_SPAN_SIMILARITY);
 }
 

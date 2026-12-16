@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { applyRunFlags, flagsToOverrides } from '../src/cli/commands/review';
+import { applyRoleFlags, applyRunFlags, flagsToOverrides } from '../src/cli/commands/review';
 import { riskReasons } from '../src/review/adaptive';
-import { runReview } from '../src/review/pipeline';
+import { resolveRouting, runReview } from '../src/review/pipeline';
 import type { ReviewUnit } from '../src/types';
 import { silentLogger } from '../src/util/logger';
 import { makeRepo, testConfig } from './helpers';
@@ -39,6 +39,15 @@ describe('adaptive review', () => {
     expect(reasons('auth/README.md', 'payment')).toEqual([]);
     expect(reasons('package-lock.json', 'auth')).toEqual([]);
     expect(reasons('src/display.ts', 'return total')).toEqual([]);
+  });
+
+  it('ignores test fixtures and comment-only signals while retaining independent static evidence', () => {
+    expect(reasons('tests/auth.ts', 'authorize(user)')).toEqual([]);
+    expect(reasons('tests/auth.ts', 'await Promise.all(tasks)')).toEqual(['concurrency']);
+    expect(reasons('src/cart.ts', ' // check payment')).toEqual([]);
+    expect(
+      riskReasons({ files: [] }, new Map(), [{ severity: 'major' } as import('../src/types').StaticHit]),
+    ).toEqual(['major static hint']);
   });
 
   it('honors explicit CLI choices over configured passes', () => {
@@ -99,4 +108,30 @@ it('includes only the selected second pass in a mixed dry-run estimate', async (
   } finally {
     repo.cleanup();
   }
+});
+
+describe('hybrid routing', () => {
+  it('keeps the sweep on Haiku and verifies with Sonnet even when verification was off', () => {
+    const config = testConfig((c) => {
+      c.review.selfCritique = false;
+      c.review.sweep = true;
+      c.roles.sweep = { provider: 'mock' };
+    });
+    applyRoleFlags(config, { hybrid: true });
+    expect(resolveRouting(config)).toMatchObject({
+      review: { provider: 'anthropic', model: 'claude-haiku-5-5' },
+      sweep: { provider: 'anthropic', model: 'claude-haiku-5-5' },
+      critique: { provider: 'anthropic', model: 'claude-sonnet-5-5' },
+    });
+    expect(config.models.onUnavailable).toBe('fail');
+    expect(config.review.adaptive).toBe(false);
+  });
+  it.each([
+    { model: 'other' },
+    { sweepProvider: 'mock' },
+    { selfCritique: false },
+    { critiqueModel: 'other' },
+  ])('rejects conflicting overrides %o', (flags) => {
+    expect(() => applyRoleFlags(testConfig(), { hybrid: true, ...flags })).toThrow('--hybrid');
+  });
 });

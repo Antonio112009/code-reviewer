@@ -235,6 +235,32 @@ describe('second opinion', () => {
     expect(out.kept[0]?.severity).toBe('major');
   });
 
+  it('rechecks a low-confidence major finding in adaptive mode before filtering', async () => {
+    const { critiqueFindings } = await import('../src/review/critique');
+    const { provider } = scripted(() => ({
+      submission: { calls: 1, verdicts: [verdict('f2', 'confirmed', 0.95)] },
+      text: '',
+      toolCalls: 0,
+      warnings: [],
+    }));
+    const run = provider.run.bind(provider);
+    provider.run = async (task) =>
+      task.label.startsWith('second-opinion')
+        ? run(task)
+        : {
+            submission: { calls: 1, verdicts: [verdict('f2', 'confirmed', 0.4)] },
+            text: '',
+            toolCalls: 0,
+            warnings: [],
+          };
+    const opts = options(provider);
+    const out = await critiqueFindings([finding('f2', 2)], {
+      ...opts,
+      secondOpinion: { ...opts.secondOpinion, recheckDowngrades: true },
+    });
+    expect(out.kept[0]?.confidence).toBe(0.95);
+  });
+
   it('asks a second verifier about borderline findings only; its verdict replaces the first', async () => {
     const { critiqueFindings } = await import('../src/review/critique');
     const { provider, tasks } = scripted(() => ({
