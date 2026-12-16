@@ -135,3 +135,18 @@ describe('hybrid routing', () => {
     expect(() => applyRoleFlags(testConfig(), { hybrid: true, ...flags })).toThrow('--hybrid');
   });
 });
+
+it('requires both verification stages for explicit rejection checks and honors opt-out', () => {
+  const config = testConfig();
+  applyRunFlags(config, { recheckRejections: true });
+  expect(config.review.recheckRejections).toBe(true);
+  applyRunFlags(config, { recheckRejections: false });
+  expect(config.review.recheckRejections).toBe(false);
+  expect(() => applyRunFlags(config, { recheckRejections: true, secondOpinion: false })).toThrow(
+    '--second-opinion',
+  );
+  config.review.selfCritique = false;
+  expect(() => applyRunFlags(config, { recheckRejections: true, secondOpinion: true })).toThrow(
+    '--self-critique',
+  );
+});

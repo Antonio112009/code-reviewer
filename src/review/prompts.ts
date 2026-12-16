@@ -382,6 +382,20 @@ A first verifier kept these findings. Recheck the failure path and its impact in
 If what you read refutes the finding, reject it and name that code. If the failure path still holds after you looked, confirm it with your own confidence: it replaces the first verifier's, so raise it when you traced the path and lower it when a step rests on an assumption. "uncertain" is only for a deciding fact that is outside the repository.`;
 }
 
+/** Independent review of a disputed report. Do not anchor the verifier on the prior decision. */
+export function rejectionInstructions(
+  mode: RunTarget['kind'],
+  depth: ReviewDepth = 'full',
+  dependencies?: readonly DependencyRoot[],
+): string {
+  return `${critiqueInstructions(mode, depth, dependencies)}
+
+## Independent verification
+Trace the changed behaviour to an observable failure. For return values, inspect the declaration, interface documentation, overrides and callers. Check what values are actually promised, including missing values and nullability. An intentional change or a tolerant caller alone does not establish that the public contract permits it.
+${mode === 'diff' ? 'Compare the old and new behaviour using the patch excerpt. Reject a failure already reachable before this change unless the patch makes it worse. If the evidence cannot establish a regression, do not confirm it.' : ''}
+Confirm only with concrete evidence of a reachable defect${mode === 'diff' ? ' introduced by the change' : ''}. Cite the decisive declaration or caller and explain the consequence in your reason. Reject speculation and mere inconsistency between siblings.`;
+}
+
 /** A finding as the critic sees it (without its id): also the critique cache key material. */
 export function critiqueFindingIdentity(f: Finding) {
   return {

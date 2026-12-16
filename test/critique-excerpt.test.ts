@@ -1,8 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { parseUnifiedDiff } from '../src/git/diff-parser';
 import { MockProvider } from '../src/providers/mock';
 import { ProviderRegistry } from '../src/providers/registry';
 import type { AgentResult, AgentTask, Provider } from '../src/providers/types';
+import { critiqueFindings, rejectionCandidates } from '../src/review/critique';
 import { runReview } from '../src/review/pipeline';
+import type { Finding } from '../src/types';
 import { silentLogger } from '../src/util/logger';
 import { makeRepo, type TempRepo, testConfig } from './helpers';
 
@@ -261,6 +264,114 @@ describe('second opinion', () => {
     expect(out.kept[0]?.confidence).toBe(0.95);
   });
 
+  it('checks at most two rejections in reviewer severity order and skips prior second opinions', () => {
+    const rejected = (id: string, severity: Finding['severity'], confidence: number): Finding => ({
+      ...(finding(id, 1) as Finding),
+      severity: 'minor',
+      failurePath: 'a missing delegate returns null to a caller expecting a count',
+      critique: {
+        verdict: 'rejected',
+        reason: 'not reachable',
+        confidence: 0.1,
+        originalSeverity: severity,
+        originalConfidence: confidence,
+      },
+    });
+    const contract = rejected('contract', 'minor', 0.35);
+    const major = rejected('major', 'major', 0.55);
+    const critical = rejected('critical', 'critical', 0.3);
+    const prior = rejected('prior', 'critical', 0.9);
+    prior.critique!.firstOpinion = { verdict: 'confirmed', confidence: 0.6, reason: 'first' };
+    expect(rejectionCandidates([contract, prior, major, critical])).toEqual([critical, major]);
+    expect(
+      rejectionCandidates([
+        contract,
+        { ...contract, failurePath: undefined },
+        { ...critical, nonRejectable: true },
+        { ...critical, category: 'maintainability' },
+        { ...contract, severity: 'info', critique: { ...contract.critique!, originalSeverity: 'info' } },
+      ]),
+    ).toEqual([contract]);
+  });
+
+  it.each(['off', 'confirmed', 'weak', 'info', 'uncertain', 'missing', 'failed', 'rejected'])(
+    'checks rejected contracts independently (%s)',
+    async (mode) => {
+      const tasks: AgentTask[] = [];
+      const provider: Provider = {
+        id: 'mock',
+        kind: 'mock',
+        async dispose() {},
+        async run(task) {
+          tasks.push(task);
+          const first = tasks.length === 1;
+          if (!first && mode === 'failed') throw new Error('test failure');
+          const v = first
+            ? { ...verdict('f1', 'rejected', 0.9), title: 'Title from first critic', reason: 'FIRST REASON' }
+            : {
+                ...verdict(
+                  'f1',
+                  mode === 'rejected' ? 'rejected' : 'confirmed',
+                  mode === 'weak' ? 0.49 : 0.5,
+                ),
+                ...(mode === 'uncertain' ? { verdict: 'uncertain' as const } : {}),
+                ...(mode === 'info' ? { severity: 'info' as const } : {}),
+              };
+          return {
+            submission: { calls: 1, verdicts: !first && mode === 'missing' ? [] : [v] },
+            text: '',
+            toolCalls: 0,
+            warnings: [],
+          };
+        },
+      };
+      const opts = options(provider);
+      const candidate: Finding = {
+        ...(finding('f1', 1) as Finding),
+        severity: 'minor',
+        title: 'Getter returns null',
+        confidence: 0.35,
+        failurePath: 'getter → caller assumes a value',
+      };
+      const changes = new Map(
+        parseUnifiedDiff(
+          [
+            'diff --git a/src/a.ts b/src/a.ts',
+            '@@ -1 +1 @@',
+            '-return previousCount;',
+            '+return null;',
+            '@@ -99 +99 @@',
+            '-unrelated edit',
+            '+unrelated new line',
+          ].join('\n'),
+        ).map((file) => [file.path, file]),
+      );
+      const out = await critiqueFindings([candidate], {
+        ...opts,
+        secondOpinion: { ...opts.secondOpinion, recheckRejected: mode === 'off' ? undefined : { changes } },
+      });
+      expect(tasks).toHaveLength(mode === 'off' ? 1 : 2);
+      if (mode !== 'off') {
+        expect(tasks[1]?.prompt).toContain('Getter returns null');
+        expect(tasks[1]?.prompt).not.toMatch(/FIRST REASON|Title from first critic|firstVerdict/);
+        expect(tasks[1]?.instructions).toContain('interface documentation');
+        expect(tasks[1]?.prompt).toContain('-return previousCount;\n+return null;');
+        expect(tasks[1]?.prompt).not.toContain('unrelated edit');
+        expect(tasks[0]?.prompt).not.toContain('previousCount');
+      }
+      if (mode === 'confirmed') {
+        expect(out.kept).toHaveLength(1);
+        expect(out.rejected).toEqual([]);
+        expect(out.kept[0]?.droppedReason).toBeUndefined();
+        expect(out.kept[0]?.critique?.firstOpinion?.verdict).toBe('rejected');
+      } else {
+        expect(out.kept).toEqual([]);
+        expect(out.rejected).toHaveLength(1);
+        expect(out.rejected[0]?.critique?.reason).toBe('FIRST REASON');
+      }
+    },
+  );
+
   it('asks a second verifier about borderline findings only; its verdict replaces the first', async () => {
     const { critiqueFindings } = await import('../src/review/critique');
     const { provider, tasks } = scripted(() => ({
@@ -420,4 +531,52 @@ describe('isTestFile', () => {
       expect(isTestFile(file), file).toBe(false);
     }
   });
+});
+
+it('keeps a recovered borderline finding advisory and caches its verdict separately', async () => {
+  const config = testConfig((c) => {
+    c.cache.enabled = true;
+    c.review.advisoryConfidence = 0.6;
+    c.output.formats = [];
+  });
+  const provider = new Recording();
+  const run = provider.run.bind(provider);
+  provider.run = async (task) => {
+    const result = await run(task);
+    for (const v of result.submission?.verdicts ?? []) {
+      if (task.label.startsWith('critique-')) v.verdict = 'rejected';
+      else v.confidence = 0.5;
+    }
+    return result;
+  };
+  const registry = new ProviderRegistry(config, silentLogger);
+  (registry as unknown as { instances: Map<string, Provider> }).instances.set('mock', provider);
+  const review = async (recheckRejections: boolean) => {
+    config.review.recheckRejections = recheckRejections;
+    return (
+      await runReview({
+        command: 'review',
+        cwd: repo.root,
+        base: 'main',
+        head: 'feature',
+        config,
+        logger: silentLogger,
+        providers: registry,
+        skipPreflight: true,
+      })
+    ).run!;
+  };
+  expect((await review(false)).rejected).toHaveLength(1);
+  for (const [cached, result] of [await review(true), await review(true)].entries()) {
+    expect(result.funnel?.rejectionChecks).toEqual({ selected: 1, restored: 1, cached });
+    expect(result.options.recheckRejections).toBe(true);
+    expect(result.findings).toEqual([]);
+    expect(result.rejected).toEqual([]);
+    expect(result.advisory).toHaveLength(1);
+    expect(result.advisory?.[0]?.critique?.firstOpinion?.verdict).toBe('rejected');
+  }
+  const retries = provider.tasks.filter((t) => t.label.startsWith('recheck-rejections'));
+  expect(retries).toHaveLength(1);
+  expect(retries[0]?.prompt).toContain('+export const x = a / 0');
+  expect((await review(false)).rejected).toHaveLength(1);
 });

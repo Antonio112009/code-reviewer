@@ -214,6 +214,10 @@ const SECTIONS: ReadonlyArray<readonly [SectionKey, SectionDoc]> = [
           doc: 'Experimental: audit every changed function one by one (listed in the prompt) instead of stopping at the first defect of a function.',
           example: D.review.audit,
         },
+        recheckRejections: {
+          doc: 'Experimental independent check of up to two rejected findings. Requires self-critique and second opinions.',
+          example: false,
+        },
         adaptive: {
           doc: 'Experimental: run a second pass for high-risk changes and recheck major severity downgrades when second opinions are enabled.',
           example: false,

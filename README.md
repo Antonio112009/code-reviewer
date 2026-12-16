@@ -304,6 +304,26 @@ Use `--hybrid --adaptive` to have Haiku repeat selected chunks before verificati
 models, replace `--hybrid` with the individual provider and model flags. For a cost-controlled trial,
 use `--max-cost` and allow for calls already in flight.
 
+### Rechecking rejected findings (experimental)
+
+Run `code-reviewer review --hybrid --full --recheck-rejections` to let the configured critic independently
+verify up to two first-pass rejections per review. This also works without `--hybrid`. The extra check
+uses the original finding and code, without the prior verdict. For diffs it also sees a short patch excerpt to
+check whether the failure already existed. It can add model calls even when the first critic rejected everything.
+
+Priority goes to critical findings, then major findings with reviewer confidence of at least 0.5.
+Other non-info findings qualify when they describe a failure path and mention a possible return-value
+or API contract violation. This last heuristic recognizes English wording. Notes are excluded.
+Only a confirmed defect with confidence of at least 0.5 can return. The usual severity and confidence
+thresholds still apply, so a recovered finding may appear under “Worth a look”.
+
+When a check runs, the JSON report records the numbers selected, restored before thresholds and
+served from cache in `funnel.rejectionChecks`.
+
+The feature is off by default. Set `review.recheckRejections: true` in config or pass the flag to
+`review`, `files` or `eval`. It requires self-critique and second opinions, both enabled at full depth
+by default. Use `--no-recheck-rejections` to disable it for a run.
+
 ### Adaptive review (experimental)
 
 Run `code-reviewer review --adaptive --dry-run` to see which chunks would get a second pass and why.

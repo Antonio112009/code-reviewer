@@ -243,6 +243,8 @@ export const ReviewSettingsSchema = z.object({
    * AACR-Bench ctx30 for 10% more cost), off at `essential`.
    */
   secondOpinion: z.boolean(),
+  /** Independently check up to two first-pass rejections when second opinions are enabled. */
+  recheckRejections: z.boolean().optional(),
   /**
    * Maintainability notes: the reviewer also lists what the change makes harder to maintain (a misleading name,
    * a comment or message that contradicts the code, duplication, dead code, an unexplained value, inconsistency

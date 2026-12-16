@@ -124,6 +124,7 @@ import {
   critiqueFindingIdentity,
   critiqueInstructions,
   notesInstructions,
+  rejectionInstructions,
   repairPrompt,
   reviewInstructions,
   reviewPrompt,
@@ -939,6 +940,9 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
       concurrency: config.review.concurrency,
       advisoryConfidence: config.review.advisoryConfidence,
       secondOpinion: config.review.secondOpinion,
+      ...(config.review.selfCritique && config.review.secondOpinion && config.review.recheckRejections
+        ? { recheckRejections: true }
+        : {}),
       deepen: config.review.deepen,
       ...(adaptive ? { adaptive } : {}),
       sweep: config.review.sweep,
@@ -1895,6 +1899,7 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
     if (merged) logger.debug(`merged ${merged} duplicate finding(s)`);
     const rejected: Finding[] = [...validated.dropped, ...hintRejected];
     let final = unique;
+    let rejectionChecks: NonNullable<RunRecord['funnel']>['rejectionChecks'];
     const aborted = () => req.signal?.aborted === true;
 
     /** Critic verdicts by finding: reused while the finding, its code and the files the critic read are unchanged. */
@@ -1957,6 +1962,14 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
                 secondOpinion: {
                   ...secondOpinionRange(config.review),
                   recheckDowngrades: adaptive,
+                  recheckRejected: config.review.recheckRejections
+                    ? {
+                        changes: mode === 'diff' ? unitByPath : undefined,
+                        cache: cache
+                          ? critiqueCache(cache, rejectionInstructions(mode, depth, dependencies))
+                          : undefined,
+                      }
+                    : undefined,
                   ...(cache
                     ? { cache: critiqueCache(cache, secondOpinionInstructions(mode, depth, dependencies)) }
                     : {}),
@@ -1964,6 +1977,7 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
               }
             : {}),
         });
+        rejectionChecks = outcome.rejectionChecks;
         if (outcome.secondOpinions) {
           logger.debug(`second opinion on ${outcome.secondOpinions} finding(s)`);
         }
@@ -2061,6 +2075,7 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
       static: collected.filter((f) => f.origin === 'static').length,
       validated: validated.kept.length,
       deduped: unique.length,
+      ...(rejectionChecks ? { rejectionChecks } : {}),
       critiqued: {
         confirmed: verdictsOf(kept).filter((v) => v === 'confirmed').length,
         uncertain: verdictsOf(kept).filter((v) => v === 'uncertain').length,

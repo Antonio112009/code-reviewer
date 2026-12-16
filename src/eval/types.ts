@@ -183,6 +183,7 @@ export interface EvalSettings {
   routing: Partial<Record<Role, { provider: string; model?: string; reasoning: ReasoningLevel }>>;
   fallbacks: Array<{ role: Role; from: string; to: string; reason: string }>;
   depth: 'essential' | 'full';
+  recheckRejections?: boolean;
   secondPass?: 'off' | 'adaptive' | 'all';
   selfCritique: boolean;
   minConfidence: number;

@@ -6,7 +6,7 @@ import type { ReviewDepth } from '../config/schema';
 import type { AgentResult, AgentTask, Provider } from '../providers/types';
 import { findDefinitions } from '../tools/definitions';
 import type { DependencyRoot } from '../tools/dependencies';
-import type { FailureKind, Finding, ReasoningLevel, ReportedVerdict, RunTarget } from '../types';
+import type { FailureKind, Finding, Hunk, ReasoningLevel, ReportedVerdict, RunTarget } from '../types';
 import { resolveInside } from '../util/paths';
 import { failureKindOf, type Spend, spendOf, spendOfResult } from './execute';
 import { resolveVerdicts } from './findings';
@@ -14,6 +14,7 @@ import {
   critiqueInstructions,
   critiquePrompt,
   notesInstructions,
+  rejectionInstructions,
   secondOpinionInstructions,
   secondOpinionPrompt,
 } from './prompts';
@@ -69,7 +70,13 @@ export interface CritiqueOptions {
    * each one with code the first did not read, and its verdict replaces the first (`critique.firstOpinion`).
    * Adaptive review also checks major or critical downgrades and low-confidence serious findings.
    */
-  secondOpinion?: { min: number; max: number; recheckDowngrades?: boolean; cache?: CritiqueCache };
+  secondOpinion?: {
+    min: number;
+    max: number;
+    recheckDowngrades?: boolean;
+    recheckRejected?: { cache?: CritiqueCache; changes?: ReadonlyMap<string, { hunks: readonly Hunk[] }> };
+    cache?: CritiqueCache;
+  };
 }
 
 /** One verification pass: what the verifier is told and how findings are grouped. */
@@ -79,6 +86,8 @@ interface Pass {
   prompt: (findings: Finding[], excerpts: Map<string, string>) => string;
   maxPerBatch: number;
   cache?: CritiqueCache;
+  /** Include a bounded before/after comparison in both prompt and cache identity. */
+  changes?: ReadonlyMap<string, { hunks: readonly Hunk[] }>;
   /** Reports batch progress (the first pass). */
   progress: boolean;
 }
@@ -100,6 +109,8 @@ export interface CritiqueOutcome {
   cachedVerdicts: number;
   /** Findings that went to a second verifier (`secondOpinion`). */
   secondOpinions?: number;
+  /** Selected first-pass rejections, and those restored before report thresholds. */
+  rejectionChecks?: { selected: number; restored: number; cached: number };
 }
 
 /** Failures a smaller batch can fix: out of time, steps, output or context. */
@@ -138,27 +149,98 @@ export async function critiqueFindings(findings: Finding[], opts: CritiqueOption
             (f.critique.originalSeverity === 'critical' && f.severity !== 'critical') ||
             (f.critique.originalSeverity === 'major' && (f.severity === 'minor' || f.severity === 'info'))))),
   );
-  if (borderline.length === 0) return first;
-  const second = await runPass(borderline, opts, {
-    label: 'second-opinion',
-    instructions: secondOpinionInstructions(opts.mode, opts.depth, opts.dependencies),
-    prompt: secondOpinionPrompt,
+  // Select only first-pass rejections. An ordinary second opinion must never get a third vote.
+  const disputed = range.recheckRejected ? rejectionCandidates(first.rejected) : [];
+  // Ordinary second opinions take precedence when the cost or time budget is tight.
+  if (borderline.length) {
+    const second = await runPass(borderline, opts, {
+      label: 'second-opinion',
+      instructions: secondOpinionInstructions(opts.mode, opts.depth, opts.dependencies),
+      prompt: secondOpinionPrompt,
+      maxPerBatch: MAX_FINDINGS_PER_SECOND_OPINION,
+      cache: range.cache,
+      progress: false,
+    });
+    const again = new Map([...second.kept, ...second.rejected].map((f) => [f.id, f]));
+    first.kept = first.kept.flatMap((f) => {
+      const replacement = again.get(f.id) ?? f;
+      return replacement.droppedReason ? [] : [replacement];
+    });
+    first.rejected.push(...second.rejected);
+    first.spend.push(...second.spend);
+    first.warnings.push(...second.warnings);
+    first.secondOpinions = borderline.length;
+  }
+  if (disputed.length && !opts.signal?.aborted) {
+    const checked = await verifyRejections(disputed, opts);
+    const restored = new Set(checked.kept.map((f) => f.id));
+    first.rejected = first.rejected.filter((f) => !restored.has(f.id));
+    first.kept.push(...checked.kept);
+    first.spend.push(...checked.spend);
+    first.warnings.push(...checked.warnings);
+    first.secondOpinions = borderline.length + disputed.length;
+    first.rejectionChecks = {
+      selected: disputed.length,
+      restored: checked.kept.length,
+      cached: checked.cachedVerdicts,
+    };
+  }
+  return first;
+}
+
+type RejectedFinding = Finding & { critique: NonNullable<Finding['critique']> };
+const CONTRACT_RISK =
+  /\b(?:returns?\s+(?:a\s+)?(?:null|undefined|nil|None)|(?:violates?|breaks?)\s+(?:the\s+)?(?:return\s+|API\s+)?contract)\b/i;
+
+/** Prioritize reviewer severity, before any changes made by the first critic. */
+export function rejectionCandidates(rejected: Finding[]): RejectedFinding[] {
+  const priority = (f: RejectedFinding) => {
+    const c = f.critique;
+    if (c.firstOpinion || f.nonRejectable || f.category === 'maintainability') return 0;
+    const severity = c.originalSeverity ?? f.severity;
+    if (severity === 'critical') return 3;
+    if (severity === 'major' && c.originalConfidence >= 0.5) return 2;
+    if (severity === 'info' || !f.failurePath?.trim()) return 0;
+    const claim = [c.originalTitle ?? f.title, f.description, f.failurePath].join(' ');
+    return CONTRACT_RISK.test(claim) ? 1 : 0;
+  };
+  return rejected
+    .filter((f): f is RejectedFinding => f.critique?.verdict === 'rejected')
+    .map((f) => ({ f, rank: priority(f) }))
+    .filter((x) => x.rank)
+    .sort((a, b) => b.rank - a.rank || b.f.critique.originalConfidence - a.f.critique.originalConfidence)
+    .slice(0, MAX_FINDINGS_PER_SECOND_OPINION)
+    .map((x) => x.f);
+}
+
+/** A missing, uncertain or weak second verdict leaves the original rejection in force. */
+export async function verifyRejections(
+  disputed: RejectedFinding[],
+  opts: CritiqueOptions,
+): Promise<CritiqueOutcome> {
+  const originals = disputed.map(({ critique, droppedReason: _drop, replacementOk: _ok, ...f }) => ({
+    ...f,
+    confidence: critique.originalConfidence,
+    severity: critique.originalSeverity ?? f.severity,
+    title: critique.originalTitle ?? f.title,
+  }));
+  const outcome = await runPass(originals, opts, {
+    label: 'recheck-rejections',
+    instructions: rejectionInstructions(opts.mode, opts.depth, opts.dependencies),
+    prompt: critiquePrompt,
     maxPerBatch: MAX_FINDINGS_PER_SECOND_OPINION,
-    cache: range.cache,
+    changes: opts.secondOpinion?.recheckRejected?.changes,
+    cache: opts.secondOpinion?.recheckRejected?.cache,
     progress: false,
   });
-  const again = new Map([...second.kept, ...second.rejected].map((f) => [f.id, f]));
-  return {
-    kept: first.kept.flatMap((f) => {
-      const s = again.get(f.id);
-      return s ? (s.droppedReason ? [] : [s]) : [f];
-    }),
-    rejected: [...first.rejected, ...second.rejected],
-    spend: [...first.spend, ...second.spend],
-    warnings: [...first.warnings, ...second.warnings],
-    cachedVerdicts: first.cachedVerdicts,
-    secondOpinions: borderline.length,
-  };
+  const kept = outcome.kept.filter(
+    (f) => f.critique?.verdict === 'confirmed' && f.severity !== 'info' && f.confidence >= 0.5,
+  );
+  for (const f of kept) {
+    const { verdict, confidence, reason } = disputed.find((d) => d.id === f.id)!.critique;
+    f.critique!.firstOpinion = { verdict, confidence, reason };
+  }
+  return { ...outcome, kept, rejected: disputed.filter((d) => !kept.some((f) => f.id === d.id)) };
 }
 
 /**
@@ -183,7 +265,10 @@ async function runPass(findings: Finding[], opts: CritiqueOptions, pass: Pass): 
     await Promise.all(
       findings.map((f) =>
         lookups(async (): Promise<[string, string]> => {
-          const code = excerpt(opts.root, f, opts.changedLines?.get(f.file));
+          const patch = pass.changes?.get(f.file);
+          const code =
+            excerpt(opts.root, f, opts.changedLines?.get(f.file)) +
+            (patch ? patchExcerpt(f.startLine, f.endLine, patch.hunks) : '');
           const callees = opts.git ? await calleeNotes(opts.root, f).catch(() => '') : '';
           return [f.id, callees ? `${code}\n${callees}` : code];
         }),
@@ -377,6 +462,20 @@ async function calleeNotes(root: string, f: Finding): Promise<string> {
   return notes.length
     ? `Defined elsewhere, called on the reported lines of ${f.id} (read the one the call reaches before judging what happens in it):\n${notes.join('\n')}`
     : '';
+}
+
+/** Show the nearest edit, including removed lines that cannot be read from the head snapshot. */
+function patchExcerpt(start: number, end: number, hunks: readonly Hunk[]): string {
+  const hunk = hunks.find((h) => h.newStart <= end && h.newStart + h.newLines > start);
+  if (!hunk) return '';
+  const anchor = hunk.lines.findIndex((l) => l.newLine !== undefined && l.newLine >= start);
+  if (anchor < 0) return '';
+  const from = Math.max(0, anchor - 12);
+  const lines = hunk.lines.slice(from, anchor + 13).map((l) => {
+    const prefix = l.type === 'add' ? '+' : l.type === 'del' ? '-' : ' ';
+    return prefix + (l.text.length > 200 ? `${l.text.slice(0, 200)}…` : l.text);
+  });
+  return `\nPatch excerpt (- removed, + added, space unchanged):\n\`\`\`diff\n${lines.join('\n')}\n\`\`\``;
 }
 
 function excerpt(root: string, f: Finding, changed?: ReadonlySet<number>): string {

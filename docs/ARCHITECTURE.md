@@ -213,6 +213,16 @@ notes and second opinions. The preset enables self-critique and defaults to fail
 models. The ordinary route identities drive caching and cost attribution. Notes and defects are
 deduplicated separately so disabling notes cannot suppress a defect.
 
+With `review.recheckRejections` enabled, `review/critique.ts` selects at most two rejections from the
+first critic before running the usual second opinions. It checks them afterwards, using a distinct
+instruction string and cache key. The verifier sees the original reviewer title, confidence and severity
+without the earlier rejection or replacement approval. In diff mode the matching hunk contributes
+up to 25 lines of 200 characters each, including removed code, to the prompt and the cache identity.
+Only confirmed non-info findings at confidence
+0.5 or higher can be restored. They carry the rejection in `critique.firstOpinion` and go through the
+ordinary report thresholds. Missing verdicts and failed calls preserve the rejection. A finding rejected
+during a normal second opinion is ineligible for another check.
+
 In adaptive mode (`review.adaptive`, off by default), `review/adaptive.ts` selects whole chunks before
 any review calls. It checks paths and edited lines, static hints and unchanged consumers from the impact
 map. Expansion ranks removals and changed signatures across files before applying the symbol limit.

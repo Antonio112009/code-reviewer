@@ -81,6 +81,7 @@ export interface ReviewFlags {
   intent?: boolean;
   /** `--description-file <path>`: the pull request's title and description. */
   descriptionFile?: string;
+  recheckRejections?: boolean;
   secondOpinion?: boolean;
   /** `--notes` / `--no-notes`: maintainability notes (`review.notes`). */
   notes?: boolean;
@@ -310,6 +311,9 @@ export function applyRunFlags(config: Config, f: ReviewFlags): void {
   if (f.batch !== undefined) config.review.batch = f.batch;
   if (f.intent !== undefined) config.review.intent = f.intent;
   if (f.secondOpinion !== undefined) config.review.secondOpinion = f.secondOpinion;
+  if (f.recheckRejections !== undefined) config.review.recheckRejections = f.recheckRejections;
+  if (f.recheckRejections && (!config.review.selfCritique || !config.review.secondOpinion))
+    throw new Error('--recheck-rejections requires --self-critique and --second-opinion.');
   if (f.notes !== undefined) config.review.notes = f.notes;
   if (f.analyzers === false) {
     config.analyzers.builtin = false;
@@ -550,6 +554,11 @@ export function addRunLimitOptions(cmd: Command): Command {
       'a second verifier re-checks findings the critic was not sure about (default at full depth)',
     )
     .option('--no-second-opinion', 'one verifier only')
+    .option(
+      '--recheck-rejections',
+      'experimental: independently verify up to two serious or contract-related rejections',
+    )
+    .option('--no-recheck-rejections', 'disable independent checks of rejected findings')
     .option(
       '--notes',
       'also list maintainability notes (misleading names, comments or messages, duplication, dead code) in the report and the summary comment (the full-depth default)',

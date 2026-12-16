@@ -598,6 +598,7 @@ export interface RunRecord {
     /** The settings below decide what a run reports as well (older runs: absent). */
     advisoryConfidence?: number;
     secondOpinion?: boolean;
+    recheckRejections?: boolean;
     deepen?: boolean;
     adaptive?: boolean;
     /** `review.sweep`: a call over the whole change for what the chunks missed. */
@@ -653,6 +654,8 @@ export interface RunRecord {
     static: number;
     validated: number;
     deduped: number;
+    /** Optional independent checks of first-pass rejections, before threshold filtering. */
+    rejectionChecks?: { selected: number; restored: number; cached: number };
     critiqued: { confirmed: number; uncertain: number; rejected: number; unverified: number };
     belowThreshold: number;
     main: number;
