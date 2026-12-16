@@ -6,14 +6,15 @@ const signals = [
     'access control',
     /\b(?:auth|authentication|authorization|authorize|permissions?|roles?|sessions?|oauth|jwt|acl)\b/i,
   ],
+  ['route change', /\b(?:router|app)\.(?:get|put|post|patch|delete)\s*\(/i],
   ['financial operation', /\b(?:payments?|refunds?|charges?|transfers?|billing|invoices?|ledger)\b/i],
   [
     'data mutation',
-    /\b(?:migrations?|transactions?|rollback|truncate|unlink|rm\s*sync|delete\s*many|drop\s+table|delete\s+from)\b/i,
+    /\b(?:migrations?|transactions?|transactional|rollback|truncate|unlink|rm\s*sync|delete\s*many|drop\s+(?:table|column|database)|delete\s+from)\b/i,
   ],
   [
     'concurrency',
-    /\b(?:mutex|semaphore|atomic|lock|unlock|goroutine|Promise\.(?:all|race|all\s*settled)|asyncio\.gather)\b/i,
+    /\b(?:(?:rw)?mutex|semaphore|atomic|r?lock|r?unlock|goroutine|errgroup|wait\s*group|go\s+func|select\s+for\s+update|Promise\.(?:all|race|all\s*settled)|asyncio\.gather)\b/i,
   ],
 ] as const;
 

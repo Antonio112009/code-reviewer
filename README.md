@@ -297,7 +297,7 @@ them.
 Run `code-reviewer review --adaptive --dry-run` to see which chunks would get a second pass and why.
 Remove `--dry-run` to run it. Use `--quick` as a shortcut for `--essential`.
 
-`--adaptive` looks for changes to access control, payments, data mutation and concurrency. It also
+`--adaptive` looks for changes to access control, HTTP routes, payments, data mutation and concurrency. It also
 selects chunks with serious static hints or changed declarations with known consumers. These heuristics
 can miss a risk or select a harmless change. A selected chunk gets the same independent second pass as
 `--deepen`. If every chunk qualifies, budget for two passes. With second opinions enabled, a downgrade
@@ -531,7 +531,7 @@ prompt, skill, model and depth changes can be compared by numbers:
 - tokens and time.
 
 ```bash
-code-reviewer eval                                  # the built-in corpus: 17 cases, 8 stacks
+code-reviewer eval                                  # 34 cases, including 2 public repository cases
 code-reviewer eval --filter security --repeat 3     # a subset, three runs per case (LLM variance)
 code-reviewer eval --model opus --compare latest    # deltas against the previous eval
 code-reviewer eval --adaptive --compare latest --max-recall-drop 0.02
