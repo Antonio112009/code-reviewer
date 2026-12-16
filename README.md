@@ -304,6 +304,24 @@ Use `--hybrid --adaptive` to have Haiku repeat selected chunks before verificati
 models, replace `--hybrid` with the individual provider and model flags. For a cost-controlled trial,
 use `--max-cost` and allow for calls already in flight.
 
+### Economy hybrid review (experimental)
+
+Run `code-reviewer review --hybrid-economy --dry-run --json` to check the plan before paying for calls.
+This preset is available for `review`, `files` and `eval`. Choose one of `--hybrid` and `--hybrid-economy`.
+
+Haiku 5.5 reviews the code, runs the sweep if enabled, checks notes and verifies each potential defect.
+Sonnet 5.5 gives a second opinion on retained findings that are major or critical before or after
+verification, concern security or data loss, have an uncertain verdict or fall in the usual borderline
+confidence range. Protected static findings keep their existing handling. The preset also enables the
+limited rejection checks below. Use `--no-recheck-rejections` to skip them. Model calls use the Anthropic
+API and savings depend on how many findings need both models.
+
+For custom roles set `review.tieredCritique: true` with self-critique and second opinions enabled.
+The first check uses the review role and its reasoning level. Escalations use the critique role.
+The JSON report records the number of findings selected for escalation in `funnel.escalated`,
+including cached verdicts and rejection checks. When escalation calls run, `escalationCost` shows their
+subtotal. The critique stage and overall cost already include that amount.
+
 ### Rechecking rejected findings (experimental)
 
 Run `code-reviewer review --hybrid --full --recheck-rejections` to let the configured critic independently
@@ -320,7 +338,7 @@ thresholds still apply, so a recovered finding may appear under â€œWorth a lookâ
 When a check runs, the JSON report records the numbers selected, restored before thresholds and
 served from cache in `funnel.rejectionChecks`.
 
-The feature is off by default. Set `review.recheckRejections: true` in config or pass the flag to
+Outside economy mode the feature is off by default. Set `review.recheckRejections: true` in config or pass the flag to
 `review`, `files` or `eval`. It requires self-critique and second opinions, both enabled at full depth
 by default. Use `--no-recheck-rejections` to disable it for a run.
 

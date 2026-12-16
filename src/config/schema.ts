@@ -245,6 +245,8 @@ export const ReviewSettingsSchema = z.object({
   secondOpinion: z.boolean(),
   /** Independently check up to two first-pass rejections when second opinions are enabled. */
   recheckRejections: z.boolean().optional(),
+  /** Review role verifies first, critique role resolves serious and disputed findings. */
+  tieredCritique: z.boolean().optional(),
   /**
    * Maintainability notes: the reviewer also lists what the change makes harder to maintain (a misleading name,
    * a comment or message that contradicts the code, duplication, dead code, an unexplained value, inconsistency

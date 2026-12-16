@@ -479,11 +479,12 @@ describe('cost budget (review.maxCost)', () => {
     expect(run.cost?.amount).toBe(1);
   });
 
-  it('keeps 15% of the budget for the critique', async () => {
+  it.each([false, true])('keeps 15% of the budget for the critique (tiered %s)', async (tiered) => {
     const provider = new ScriptedProvider(() => undefined);
     const { run } = await review(provider, (c) => {
       priced(c);
       c.review.selfCritique = true;
+      c.review.tieredCritique = tiered;
       c.review.maxCost = 1.1;
     });
     // the second review would start at $1, over 85% of $1.10 (it would run without the reserve): skipped, and

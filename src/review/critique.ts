@@ -73,6 +73,8 @@ export interface CritiqueOptions {
   secondOpinion?: {
     min: number;
     max: number;
+    /** When present, this verifier handles escalations after a cheaper first pass. */
+    escalation?: Pick<CritiqueOptions, 'provider' | 'model' | 'reasoning'>;
     recheckDowngrades?: boolean;
     recheckRejected?: { cache?: CritiqueCache; changes?: ReadonlyMap<string, { hunks: readonly Hunk[] }> };
     cache?: CritiqueCache;
@@ -109,6 +111,8 @@ export interface CritiqueOutcome {
   cachedVerdicts: number;
   /** Findings that went to a second verifier (`secondOpinion`). */
   secondOpinions?: number;
+  /** Subset of spend for the escalation route, including failed attempts. */
+  escalationSpend?: Spend[];
   /** Selected first-pass rejections, and those restored before report thresholds. */
   rejectionChecks?: { selected: number; restored: number; cached: number };
 }
@@ -137,13 +141,23 @@ export async function critiqueFindings(findings: Finding[], opts: CritiqueOption
   });
   const range = opts.secondOpinion;
   if (!range || opts.signal?.aborted) return first;
+  const initialCalls = first.spend.length;
+  const verifier = range.escalation ? { ...opts, ...range.escalation } : opts;
   // Secrets and vulnerable dependencies cannot be dismissed, unverified findings have no first opinion.
   const borderline = first.kept.filter(
     (f) =>
       !f.nonRejectable &&
       f.critique !== undefined &&
       f.critique.reason !== NOT_VERIFIED &&
-      ((f.confidence >= range.min && f.confidence < range.max) ||
+      ((range.escalation &&
+        (f.critique.verdict === 'uncertain' ||
+          f.severity === 'critical' ||
+          f.severity === 'major' ||
+          f.critique.originalSeverity === 'critical' ||
+          f.critique.originalSeverity === 'major' ||
+          f.category === 'security' ||
+          f.category === 'data-loss')) ||
+        (f.confidence >= range.min && f.confidence < range.max) ||
         (range.recheckDowngrades &&
           (((f.severity === 'major' || f.severity === 'critical') && f.confidence < range.min) ||
             (f.critique.originalSeverity === 'critical' && f.severity !== 'critical') ||
@@ -153,7 +167,7 @@ export async function critiqueFindings(findings: Finding[], opts: CritiqueOption
   const disputed = range.recheckRejected ? rejectionCandidates(first.rejected) : [];
   // Ordinary second opinions take precedence when the cost or time budget is tight.
   if (borderline.length) {
-    const second = await runPass(borderline, opts, {
+    const second = await runPass(borderline, verifier, {
       label: 'second-opinion',
       instructions: secondOpinionInstructions(opts.mode, opts.depth, opts.dependencies),
       prompt: secondOpinionPrompt,
@@ -172,7 +186,7 @@ export async function critiqueFindings(findings: Finding[], opts: CritiqueOption
     first.secondOpinions = borderline.length;
   }
   if (disputed.length && !opts.signal?.aborted) {
-    const checked = await verifyRejections(disputed, opts);
+    const checked = await verifyRejections(disputed, verifier);
     const restored = new Set(checked.kept.map((f) => f.id));
     first.rejected = first.rejected.filter((f) => !restored.has(f.id));
     first.kept.push(...checked.kept);
@@ -185,6 +199,8 @@ export async function critiqueFindings(findings: Finding[], opts: CritiqueOption
       cached: checked.cachedVerdicts,
     };
   }
+  if (range.escalation && first.spend.length > initialCalls)
+    first.escalationSpend = first.spend.slice(initialCalls);
   return first;
 }
 

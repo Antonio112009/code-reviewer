@@ -598,6 +598,7 @@ export interface RunRecord {
     /** The settings below decide what a run reports as well (older runs: absent). */
     advisoryConfidence?: number;
     secondOpinion?: boolean;
+    tieredCritique?: boolean;
     recheckRejections?: boolean;
     deepen?: boolean;
     adaptive?: boolean;
@@ -654,6 +655,8 @@ export interface RunRecord {
     static: number;
     validated: number;
     deduped: number;
+    /** Findings selected for the stronger verifier, including cached verdicts. */
+    escalated?: number;
     /** Optional independent checks of first-pass rejections, before threshold filtering. */
     rejectionChecks?: { selected: number; restored: number; cached: number };
     critiqued: { confirmed: number; uncertain: number; rejected: number; unverified: number };
@@ -686,6 +689,8 @@ export interface RunRecord {
   usage: Usage;
   /** Cost of the run, when at least part of it is known. */
   cost?: CostSummary;
+  /** Subtotal already included in the critique stage. Omitted if no escalation calls ran. */
+  escalationCost?: CostSummary;
   /** Result cache use, when the cache was on. */
   cache?: CacheUse;
   summary?: string;

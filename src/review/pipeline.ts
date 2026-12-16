@@ -417,6 +417,7 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
   const repo = await GitRepo.find(req.cwd);
   const repoRoot = repo?.root ?? path.resolve(req.cwd);
   const routing = resolveRouting(config);
+  const tiered = config.review.tieredCritique && config.review.secondOpinion && !!routing.critique;
   for (const [role, route] of Object.entries(routing)) {
     const cfg = route ? config.providers[route.provider] : undefined;
     if (cfg && isUnconfined(cfg)) {
@@ -854,6 +855,7 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
     totalTokens: chunks.reduce((s, c) => s + c.tokens, 0),
     projectRules: [...rules.sources, ...rules.scoped.map((r) => r.source)],
     routing,
+    ...(tiered ? { tieredCritique: true } : {}),
     ...(stack ? { stack } : {}),
     analyzers: analysis.runs,
     skills: [...new Set([...chunkSkills.values()].flat().map((m) => m.skill.id))].sort(),
@@ -940,6 +942,7 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
       concurrency: config.review.concurrency,
       advisoryConfidence: config.review.advisoryConfidence,
       secondOpinion: config.review.secondOpinion,
+      ...(tiered ? { tieredCritique: true } : {}),
       ...(config.review.selfCritique && config.review.secondOpinion && config.review.recheckRejections
         ? { recheckRejections: true }
         : {}),
@@ -1899,14 +1902,15 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
     if (merged) logger.debug(`merged ${merged} duplicate finding(s)`);
     const rejected: Finding[] = [...validated.dropped, ...hintRejected];
     let final = unique;
+    let secondOpinions = 0;
     let rejectionChecks: NonNullable<RunRecord['funnel']>['rejectionChecks'];
     const aborted = () => req.signal?.aborted === true;
 
     /** Critic verdicts by finding: reused while the finding, its code and the files the critic read are unchanged. */
-    const critiqueCache = (c: ResultCache, instructions: string): CritiqueCache => {
+    const critiqueCache = (c: ResultCache, instructions: string, role: Role = 'critique'): CritiqueCache => {
       const keyOf = (f: Finding, excerpt: string) =>
         critiqueCacheKey({
-          route: currentRoute('critique'),
+          route: currentRoute(role),
           instructions,
           finding: critiqueFindingIdentity(f),
           excerpt,
@@ -1932,15 +1936,16 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
       notes = [];
     }
 
+    const firstRole = tiered ? 'review' : 'critique';
     // 8. Self-critique ---------------------------------------------------------------------------------
     if (routes.critique && final.length > 0 && aborted()) {
       warn('Interrupted — self-critique skipped; findings are unverified.');
     } else if (routes.critique && final.length > 0) {
-      const critique = routes.critique;
+      const critique = routes[firstRole]!;
       await phase('critique', `Verifying ${final.length} finding(s)`, async () => {
         emit({ type: 'critique-start', findings: final.length, batches: Math.ceil(final.length / 8) });
         const outcome = await critiqueFindings(final, {
-          provider: new RoutedProvider('critique', router, registry),
+          provider: new RoutedProvider(firstRole, router, registry),
           model: critique.model,
           reasoning: critique.reasoning,
           mode,
@@ -1956,11 +1961,16 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
           signal: req.signal,
           ...(mode === 'diff' ? { changedLines: changedLinesOf(units) } : {}),
           onBatchDone: ({ batch, total }) => emit({ type: 'critique-progress', batch, total }),
-          ...(cache ? { cache: critiqueCache(cache, critiqueInstructions(mode, depth, dependencies)) } : {}),
+          ...(cache
+            ? { cache: critiqueCache(cache, critiqueInstructions(mode, depth, dependencies), firstRole) }
+            : {}),
           ...(config.review.secondOpinion
             ? {
                 secondOpinion: {
                   ...secondOpinionRange(config.review),
+                  escalation: tiered
+                    ? { ...routes.critique!, provider: new RoutedProvider('critique', router, registry) }
+                    : undefined,
                   recheckDowngrades: adaptive,
                   recheckRejected: config.review.recheckRejections
                     ? {
@@ -1977,6 +1987,12 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
               }
             : {}),
         });
+        if (outcome.escalationSpend) {
+          const subtotal = new CostMeter(config.pricing);
+          subtotal.add(outcome.escalationSpend);
+          run.escalationCost = subtotal.summary();
+        }
+        secondOpinions = outcome.secondOpinions ?? 0;
         rejectionChecks = outcome.rejectionChecks;
         if (outcome.secondOpinions) {
           logger.debug(`second opinion on ${outcome.secondOpinions} finding(s)`);
@@ -1992,10 +2008,10 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
       });
     }
     if (routes.critique && notes.length > 0 && !aborted()) {
-      const critique = routes.critique;
+      const critique = routes[firstRole]!;
       await phase('critique', `Checking ${notes.length} maintainability note(s)`, async () => {
         const outcome = await critiqueNotes(notes, {
-          provider: new RoutedProvider('critique', router, registry),
+          provider: new RoutedProvider(firstRole, router, registry),
           model: critique.model,
           reasoning: critique.reasoning,
           mode,
@@ -2010,7 +2026,7 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
           batchTokenBudget: Math.max(8_000, Math.floor(budget / 2)),
           signal: req.signal,
           ...(mode === 'diff' ? { changedLines: changedLinesOf(units) } : {}),
-          ...(cache ? { cache: critiqueCache(cache, notesInstructions(mode, dependencies)) } : {}),
+          ...(cache ? { cache: critiqueCache(cache, notesInstructions(mode, dependencies), firstRole) } : {}),
         });
         notes = outcome.kept;
         rejected.push(...outcome.rejected);
@@ -2075,6 +2091,7 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
       static: collected.filter((f) => f.origin === 'static').length,
       validated: validated.kept.length,
       deduped: unique.length,
+      ...(tiered ? { escalated: secondOpinions } : {}),
       ...(rejectionChecks ? { rejectionChecks } : {}),
       critiqued: {
         confirmed: verdictsOf(kept).filter((v) => v === 'confirmed').length,

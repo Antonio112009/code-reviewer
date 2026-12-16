@@ -400,6 +400,7 @@ export function stagesLabel(run: Pick<RunRecord, 'options'>): string | undefined
     o.passes && (o.passes.length > 1 || o.passes[0] !== 'general') ? o.passes.join(' + ') : undefined;
   return [
     o.selfCritique ? 'critic' : 'no critic',
+    ...(o.tieredCritique ? ['tiered verification'] : []),
     ...(o.recheckRejections ? ['recheck rejections'] : []),
     ...(o.selfCritique && o.secondOpinion ? ['second opinion'] : []),
     ...(o.notes ? [`maintainability notes${o.maxNotes ? ` (max ${o.maxNotes})` : ''}`] : []),

@@ -580,3 +580,121 @@ it('keeps a recovered borderline finding advisory and caches its verdict separat
   expect(retries[0]?.prompt).toContain('+export const x = a / 0');
   expect((await review(false)).rejected).toHaveLength(1);
 });
+
+it('routes initial checks and notes to the review model, separating cache entries by model', async () => {
+  const config = testConfig((c) => {
+    c.pricing = { mock: { request: 1 } };
+    c.roles.review = { provider: 'mock', model: 'fast', reasoning: 'medium' };
+    c.roles.critique = { provider: 'mock', model: 'strong', reasoning: 'high' };
+    c.review.secondOpinion = true;
+    c.review.notes = true;
+    c.cache.enabled = true;
+    c.output.formats = [];
+  });
+  const provider = new Recording();
+  const record = provider.run.bind(provider);
+  provider.run = async (task) => {
+    const result = await record(task);
+    if (task.kind === 'findings') {
+      const first = result.submission.findings![0]!;
+      result.submission.findings!.push({
+        ...first,
+        title: 'Misleading documentation',
+        category: 'maintainability',
+        severity: 'info',
+      });
+    }
+    return result;
+  };
+  const registry = new ProviderRegistry(config, silentLogger);
+  (registry as unknown as { instances: Map<string, Provider> }).instances.set('mock', provider);
+  const review = async (tiered: boolean) => {
+    config.review.tieredCritique = tiered;
+    return (
+      await runReview({
+        command: 'review',
+        cwd: repo.root,
+        base: 'main',
+        head: 'feature',
+        config,
+        logger: silentLogger,
+        providers: registry,
+        skipPreflight: true,
+      })
+    ).run!;
+  };
+  await review(false);
+  provider.tasks.length = 0;
+  const result = await review(true);
+  expect(result.options.tieredCritique).toBe(true);
+  expect(result.funnel?.escalated).toBe(1);
+  expect(result.escalationCost?.amount).toBe(1);
+  expect(result.stages?.critique?.cost?.amount).toBe(2);
+  expect(result.cost?.amount).toBe(3);
+  expect(
+    provider.tasks.filter((t) => t.kind === 'verdicts').map((t) => [t.label, t.model, t.reasoning]),
+  ).toEqual([
+    ['critique-1', 'fast', 'medium'],
+    ['second-opinion-1', 'strong', 'high'],
+    ['notes-1', 'fast', 'medium'],
+  ]);
+  provider.tasks.length = 0;
+  expect((await review(true)).escalationCost).toBeUndefined();
+  expect(provider.tasks).toHaveLength(0);
+});
+
+it('sends serious, disputed and selected rejected findings to the stronger verifier only', async () => {
+  const first = new Recording();
+  const strong = new Recording();
+  const run = first.run.bind(first);
+  first.run = async (task) => {
+    const result = await run(task);
+    for (const v of result.submission.verdicts ?? []) {
+      if (v.id === 'downgraded') v.severity = 'minor';
+      if (v.id === 'unsure') {
+        v.verdict = 'uncertain';
+        v.confidence = 0.4;
+      }
+    }
+    return result;
+  };
+  const items = ['simple', 'downgraded', 'unsure', 'rejected', 'risk'].map(
+    (id): Finding => ({
+      id,
+      file: 'src/a.ts',
+      startLine: 1,
+      endLine: 1,
+      category: id === 'risk' ? 'security' : 'bug',
+      severity: id === 'downgraded' || id === 'rejected' ? 'major' : 'minor',
+      title: id === 'rejected' ? 'false positive claim' : id,
+      description: 'A concrete description of a failure',
+      confidence: 0.9,
+      source: { provider: 'mock', chunkIds: ['c1'] },
+      skills: [],
+    }),
+  );
+  const outcome = await critiqueFindings(items, {
+    provider: first,
+    reasoning: 'medium',
+    mode: 'diff',
+    root: repo.root,
+    git: false,
+    readTools: false,
+    maxSteps: 4,
+    timeoutMs: 10000,
+    concurrency: 1,
+    batchTokenBudget: 20000,
+    secondOpinion: {
+      min: 0.5,
+      max: 0.75,
+      escalation: { provider: strong, model: 'large', reasoning: 'high' },
+      recheckRejected: {},
+    },
+  });
+  expect(first.tasks).toHaveLength(1);
+  expect(outcome.secondOpinions).toBe(4);
+  expect(strong.tasks.every((t) => t.model === 'large' && t.reasoning === 'high')).toBe(true);
+  const prompts = strong.tasks.map((t) => t.prompt).join('\n');
+  expect(prompts).not.toContain('"id": "simple"');
+  for (const id of ['downgraded', 'unsure', 'rejected', 'risk']) expect(prompts).toContain(`"id": "${id}"`);
+});

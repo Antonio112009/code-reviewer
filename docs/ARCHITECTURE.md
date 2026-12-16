@@ -213,6 +213,12 @@ notes and second opinions. The preset enables self-critique and defaults to fail
 models. The ordinary route identities drive caching and cost attribution. Notes and defects are
 deduplicated separately so disabling notes cannot suppress a defect.
 
+The alternative `--hybrid-economy` preset enables `review.tieredCritique` and second opinions.
+The review role supplies the first verifier and note checks. The critique role handles retained
+high-impact or disputed findings and selected rejections. Each verification cache key uses the
+actual role for that pass. All verdict tasks can use the verification budget reserve, independent
+of the model used. The funnel counts selected escalations, including cached ones.
+
 With `review.recheckRejections` enabled, `review/critique.ts` selects at most two rejections from the
 first critic before running the usual second opinions. It checks them afterwards, using a distinct
 instruction string and cache key. The verifier sees the original reviewer title, confidence and severity

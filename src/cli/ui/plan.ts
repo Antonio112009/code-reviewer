@@ -74,6 +74,8 @@ export function renderPlanText(
   }
 
   out.push(row(theme, 'Models', routingText(plan.routing, theme)));
+  if (plan.tieredCritique)
+    out.push(row(theme, 'Verify', 'Review model first, critique model for serious or disputed findings'));
   out.push(row(theme, 'Depth', depthText(plan, theme)));
 
   const techs = stackEntries(plan.stack);

@@ -289,7 +289,8 @@ export async function runRouted(
   const spend: Spend[] = [];
   for (let attempt = 1; ; attempt++) {
     const budget = router.budget;
-    if (budget && !budget.allows(role)) {
+    // A verdict task uses the verification reserve even when it runs on the review model.
+    if (budget && !budget.allows(task.kind === 'verdicts' ? 'critique' : role)) {
       throw attachSpend(
         new BudgetExceededError(
           `review.maxCost reached (${formatMoney(budget.spent)} of ${formatMoney({ ...budget.spent, amount: budget.max })}): not started`,

@@ -28,6 +28,7 @@ export interface ReviewFlags {
   essential?: boolean;
   quick?: boolean;
   hybrid?: boolean;
+  hybridEconomy?: boolean;
   full?: boolean;
   minSeverity?: string;
   base?: string;
@@ -170,7 +171,11 @@ export function flagsToOverrides(f: ReviewFlags): PartialConfig {
  * Switching the provider resets the model, since model ids are provider-specific.
  */
 export function applyRoleFlags(config: Config, f: ReviewFlags): void {
-  if (f.hybrid) {
+  if (f.hybrid && f.hybridEconomy) throw new Error('Choose either --hybrid or --hybrid-economy.');
+  if (f.hybrid || f.hybridEconomy) {
+    const preset = f.hybridEconomy ? '--hybrid-economy' : '--hybrid';
+    if (f.hybridEconomy && f.secondOpinion === false)
+      throw new Error('--hybrid-economy requires --second-opinion.');
     if (
       f.model ||
       f.critiqueModel ||
@@ -178,10 +183,10 @@ export function applyRoleFlags(config: Config, f: ReviewFlags): void {
       [f.provider, f.critiqueProvider, f.sweepProvider].some((p) => p !== undefined && p !== 'anthropic') ||
       f.selfCritique === false
     ) {
-      throw new Error('--hybrid requires Anthropic and self-critique. Omit explicit model flags.');
+      throw new Error(`${preset} requires Anthropic and self-critique. Omit explicit model flags.`);
     }
     if (config.providers.anthropic?.type !== 'anthropic')
-      throw new Error('--hybrid requires the Anthropic API provider.');
+      throw new Error(`${preset} requires the Anthropic API provider.`);
     const model = 'claude-haiku-5-5';
     f = {
       ...f,
@@ -193,6 +198,11 @@ export function applyRoleFlags(config: Config, f: ReviewFlags): void {
       sweepModel: model,
     };
     config.review.selfCritique = true;
+    config.review.tieredCritique = !!f.hybridEconomy;
+    if (f.hybridEconomy) {
+      config.review.secondOpinion = true;
+      config.review.recheckRejections = f.recheckRejections ?? true;
+    }
     config.models.onUnavailable = 'fail';
   }
   const reasoning = parseEnum(f.reasoning, REASONING_LEVELS, '--reasoning');
@@ -242,6 +252,7 @@ async function interactiveDefaults(
   if (
     flags.yes ||
     flags.hybrid ||
+    flags.hybridEconomy ||
     flags.provider ||
     hasConfig ||
     flags.dryRun ||
@@ -482,6 +493,10 @@ async function execute(
 export function addTuningOptions(cmd: Command): Command {
   return cmd
     .optionsGroup('Models:')
+    .option(
+      '--hybrid-economy',
+      'experimental Anthropic preset: Haiku reviews and verifies, Sonnet checks serious or disputed findings',
+    )
     .option(
       '--hybrid',
       'experimental Anthropic API preset: Haiku 5.5 review and sweep, Sonnet 5.5 verification',

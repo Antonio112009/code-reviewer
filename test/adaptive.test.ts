@@ -150,3 +150,34 @@ it('requires both verification stages for explicit rejection checks and honors o
     '--self-critique',
   );
 });
+
+describe('economy hybrid preset', () => {
+  it('reserves the critic for escalations even with essential defaults', () => {
+    const config = testConfig((c) => {
+      c.review.selfCritique = false;
+      c.review.secondOpinion = false;
+    });
+    applyRoleFlags(config, { hybridEconomy: true });
+    expect(config.review).toMatchObject({
+      selfCritique: true,
+      secondOpinion: true,
+      tieredCritique: true,
+      recheckRejections: true,
+    });
+    expect(resolveRouting(config)).toMatchObject({
+      review: { model: 'claude-haiku-5-5' },
+      critique: { model: 'claude-sonnet-5-5' },
+    });
+    applyRunFlags(config, { recheckRejections: false });
+    expect(config.review.recheckRejections).toBe(false);
+  });
+  it.each([
+    { hybrid: true },
+    { secondOpinion: false },
+    { provider: 'mock' },
+    { selfCritique: false },
+    { critiqueModel: 'other' },
+  ])('prevents conflicting economy settings %o', (flags) => {
+    expect(() => applyRoleFlags(testConfig(), { hybridEconomy: true, ...flags })).toThrow();
+  });
+});

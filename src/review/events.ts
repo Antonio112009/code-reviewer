@@ -64,6 +64,7 @@ export interface ReviewPlan {
   chunks: PlannedChunk[];
   totalTokens: number;
   projectRules: string[];
+  tieredCritique?: boolean;
   routing: Partial<Record<Role, RoleRouting>>;
   stack?: StackProfile;
   analyzers?: AnalyzerRun[];

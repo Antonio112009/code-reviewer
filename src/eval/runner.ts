@@ -272,6 +272,9 @@ export async function runEval(opts: EvalOptions): Promise<EvalResult> {
       routing,
       fallbacks,
       depth: config.review.depth,
+      ...(config.review.tieredCritique && config.review.selfCritique && config.review.secondOpinion
+        ? { tieredCritique: true }
+        : {}),
       ...(config.review.selfCritique && config.review.secondOpinion && config.review.recheckRejections
         ? { recheckRejections: true }
         : {}),
