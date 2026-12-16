@@ -2,7 +2,7 @@
 // review of a throw-away repository with a planted `items.forEach(async …)`. Expects a built dist/.
 //
 //   node scripts/ci/package-smoke.mjs --expect-ast-grep   # the bundled ast-grep must run and flag it
-//   node scripts/ci/package-smoke.mjs                     # no build for this platform (musl): the review
+//   node scripts/ci/package-smoke.mjs                     # no build for this platform: the review
 //                                                         # must still work, with ast-grep left out
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -34,6 +34,21 @@ try {
   const pkg = win
     ? path.join(prefix, 'node_modules', '@antonio112009', 'code-reviewer')
     : path.join(prefix, 'lib', 'node_modules', '@antonio112009', 'code-reviewer');
+  // Resolve the installed package through its public exports, independently of the CLI.
+  run(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      `
+    import assert from 'node:assert/strict';
+    import { DEFAULT_CONFIG, loadConfig, runReview, renderReport, ProviderRegistry } from '@antonio112009/code-reviewer';
+    for (const fn of [loadConfig, runReview, renderReport, ProviderRegistry]) assert.equal(typeof fn, 'function');
+    assert.equal(DEFAULT_CONFIG.review.depth, 'full');
+  `,
+    ],
+    pkg,
+  );
   const cli = path.join(pkg, 'dist', 'cli.js');
   // npm must install one ast-grep platform package, never all of them (0.5.1 shipped a shrinkwrap that
   // made npm install every platform's binary: 635 MB).

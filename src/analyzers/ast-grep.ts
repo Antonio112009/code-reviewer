@@ -147,12 +147,14 @@ export function parseAstGrep(
   return hits;
 }
 
-/** `@ast-grep/cli`'s prebuilt binary packages by platform (glibc Linux only; musl has none). */
+/** `@ast-grep/cli`'s prebuilt binary packages by platform. */
 const PLATFORM_PACKAGES: Readonly<Record<string, string>> = {
   'darwin-arm64': '@ast-grep/cli-darwin-arm64',
   'darwin-x64': '@ast-grep/cli-darwin-x64',
   'linux-arm64': '@ast-grep/cli-linux-arm64-gnu',
   'linux-x64': '@ast-grep/cli-linux-x64-gnu',
+  'linux-arm64-musl': '@ast-grep/cli-linux-arm64-musl',
+  'linux-x64-musl': '@ast-grep/cli-linux-x64-musl',
   'win32-arm64': '@ast-grep/cli-win32-arm64-msvc',
   'win32-ia32': '@ast-grep/cli-win32-ia32-msvc',
   'win32-x64': '@ast-grep/cli-win32-x64-msvc',
@@ -173,8 +175,9 @@ export function bundledAstGrep(
   platform: NodeJS.Platform = process.platform,
   arch: string = process.arch,
 ): string | undefined {
-  const pkg = PLATFORM_PACKAGES[`${platform}-${arch}`];
-  if (!pkg || (platform === process.platform && isMusl())) return undefined;
+  const suffix = platform === 'linux' && isMusl() ? '-musl' : '';
+  const pkg = PLATFORM_PACKAGES[`${platform}-${arch}${suffix}`];
+  if (!pkg) return undefined;
   try {
     const require = createRequire(import.meta.url);
     const cli = path.dirname(require.resolve('@ast-grep/cli/package.json'));

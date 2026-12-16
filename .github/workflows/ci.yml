@@ -103,8 +103,7 @@ jobs:
           persist-credentials: false
       - run: npm ci
       - run: npm run build
-      # No ast-grep build for musl: the install must still succeed and the review run without it.
-      - run: node scripts/ci/package-smoke.mjs
+      - run: node scripts/ci/package-smoke.mjs --expect-ast-grep
 
   dependency-review:
     name: Dependency review
