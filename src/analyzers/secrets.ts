@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { lintSource } from '@secretlint/core';
-import { rules as recommendedRules } from '@secretlint/secretlint-rule-preset-recommend';
+import { recommendedRules } from '@secretlint/core/builtin';
 import type { Severity } from '../types';
 import type { AnalyzerDef, RawHit, SourceFile } from './types';
 

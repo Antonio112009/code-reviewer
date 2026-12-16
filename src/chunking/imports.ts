@@ -48,17 +48,7 @@ export interface ImportSpec {
 
 /** Source families with an import extractor. Swift has none (imports are whole modules). */
 export type SourceKind =
-  | 'js'
-  | 'jsx'
-  | 'python'
-  | 'go'
-  | 'jvm'
-  | 'csharp'
-  | 'php'
-  | 'ruby'
-  | 'rust'
-  | 'c'
-  | 'dart';
+  'js' | 'jsx' | 'python' | 'go' | 'jvm' | 'csharp' | 'php' | 'ruby' | 'rust' | 'c' | 'dart';
 
 const KIND_BY_EXT: Record<string, SourceKind> = {
   '.js': 'js',

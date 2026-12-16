@@ -19,8 +19,7 @@ type ProviderOptions = NonNullable<ModelMessage['providerOptions']>;
  *   `cachePoint`); older points are moved, never piled up (providers allow only a few per request).
  */
 export type PromptCaching =
-  | { kind: 'request'; providerOptions: ProviderOptions }
-  | { kind: 'messages'; marker: ProviderOptions };
+  { kind: 'request'; providerOptions: ProviderOptions } | { kind: 'messages'; marker: ProviderOptions };
 
 export interface AiSdkModel {
   providerId: string;

@@ -13,13 +13,7 @@ export const PACKAGE_NAME = '@antonio112009/code-reviewer';
 export const RELEASES_URL = 'https://github.com/Antonio112009/code-reviewer/releases';
 
 export type InstallKind =
-  | 'npm-global'
-  | 'pnpm-global'
-  | 'yarn-global'
-  | 'bun-global'
-  | 'npx'
-  | 'source'
-  | 'project';
+  'npm-global' | 'pnpm-global' | 'yarn-global' | 'bun-global' | 'npx' | 'source' | 'project';
 
 export interface Install {
   kind: InstallKind;

@@ -355,21 +355,25 @@ describe.skipIf(!POSIX)('external analyzers (fake executables)', () => {
 
   it('stops promptly when the review is interrupted', async () => {
     const bin = dir('bin-abort');
+    const log = dir('log-abort');
     script(
       bin,
       'shellcheck',
-      `if [ "$1" = "--version" ]; then echo "version: 0.11.0"; exit 0; fi\nexec /bin/sleep 30`,
+      `if [ "$1" = "--version" ]; then echo "version: 0.11.0"; exit 0; fi\necho $$ > "$CR_FAKE_LOG/pid"\nexec /bin/sleep 30`,
     );
     const controller = new AbortController();
     const started = Date.now();
-    setTimeout(() => controller.abort(), 300);
+    // Interrupt the running analyzer only after the version probe and process startup.
+    const timer = setInterval(() => {
+      if (existsSync(path.join(log, 'pid'))) controller.abort();
+    }, 10);
     const { runs } = await runAnalyzers({
       files: [af('a.sh', 'echo $x\n')],
       settings: settings({ builtin: false, timeoutMs: 20_000 }),
       mode: 'files',
       signal: controller.signal,
-      env: envWith(bin),
-    });
+      env: envWith(bin, { CR_FAKE_LOG: log }),
+    }).finally(() => clearInterval(timer));
     expect(Date.now() - started).toBeLessThan(5_000);
     expect(runs).toEqual([
       expect.objectContaining({ id: 'shellcheck', status: 'failed', reason: 'interrupted' }),
